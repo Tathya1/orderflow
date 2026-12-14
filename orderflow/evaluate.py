@@ -6,6 +6,7 @@ the row count.
 """
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -65,7 +66,9 @@ def day_metrics(task: str, y: np.ndarray, p: np.ndarray, base_rate: float | None
         br = np.clip(base_rate if base_rate is not None else y.mean(), 1e-6, 1 - 1e-6)
         return {"auc": roc_auc_score(y, p), "logloss": log_loss(y, pc, labels=[0, 1]),
                 "logloss_base": log_loss(y, np.full_like(pc, br), labels=[0, 1]), "n": len(y)}
-    ic = stats.spearmanr(p, y).statistic if np.std(p) > 0 else np.nan
+    with warnings.catch_warnings():  # a constant feature (e.g. a spread that never changes) has no IC
+        warnings.simplefilter("ignore", stats.ConstantInputWarning)
+        ic = stats.spearmanr(p, y).statistic if np.std(p) > 0 and np.std(y) > 0 else np.nan
     r2 = 1 - np.sum((y - p) ** 2) / np.sum(y**2)  # against a zero forecast
     big = np.abs(p) >= np.quantile(np.abs(p), 0.9)
     moved = big & (y != 0)
@@ -101,28 +104,50 @@ def usable(df: pd.DataFrame, spec: Spec) -> pd.DataFrame:
     return df.dropna(subset=spec.features + [spec.target])
 
 
-def walk_forward(df: pd.DataFrame, days: list[str], spec: Spec, first_test: int, shuffle_labels: bool = False,
-                 seed: int = 0) -> pd.DataFrame:
-    """Train on days[:k], test on days[k] for k = first_test .. len(days)-1. Returns one row per test day."""
+Fold = tuple[list[str], str]  # (training days, test day)
+
+
+def walk_folds(days: list[str], first_test: int) -> list[Fold]:
+    """Expanding window: train on days[:k], test on days[k], for k = first_test .. len(days)-1."""
+    return [(days[:k], days[k]) for k in range(first_test, len(days))]
+
+
+def fixed_folds(train_days: list[str], test_days: list[str]) -> list[Fold]:
+    """One model trained on `train_days`, scored on each test day (the hold-out scheme)."""
+    return [(list(train_days), d) for d in test_days]
+
+
+def _fit(data: pd.DataFrame, train_days: list[str], spec: Spec, rng=None, shuffle_labels: bool = False):
+    train = data[data["day"].isin(train_days)]
+    if len(train) > spec.max_train_rows:
+        train = train.iloc[np.linspace(0, len(train) - 1, spec.max_train_rows).astype(int)]
+    y = train[spec.target].to_numpy(float)
+    if shuffle_labels:  # null check: break the link between features and labels within each day
+        y = _shuffle_within(train["day"].to_numpy(), y, rng)
+    return make_model(spec.model, spec.task, spec.features, spec.ridge_alpha).fit(train, y), train, y
+
+
+def walk_forward(df: pd.DataFrame, folds: list[Fold], spec: Spec, shuffle_labels: bool = False, seed: int = 0) -> pd.DataFrame:
+    """One row of metrics per test day."""
     rows = []
     rng = np.random.default_rng(seed)
     data = usable(df, spec)
-    for k in range(first_test, len(days)):
-        train = data[data["day"].isin(days[:k])]
-        test = data[data["day"] == days[k]]
-        if len(train) == 0 or len(test) == 0:
+    cache: dict[tuple, tuple] = {}
+    for train_days, test_day in folds:
+        test = data[data["day"] == test_day]
+        key = tuple(train_days)
+        if key not in cache:  # fixed folds share one model
+            if not data["day"].isin(train_days).any():
+                continue
+            cache = {key: _fit(data, train_days, spec, rng, shuffle_labels)}
+        if len(test) == 0:
             continue
-        if len(train) > spec.max_train_rows:
-            train = train.iloc[np.linspace(0, len(train) - 1, spec.max_train_rows).astype(int)]
-        y_train = train[spec.target].to_numpy(float)
+        m, _, y_train = cache[key]
         y_test = test[spec.target].to_numpy(float)
-        if shuffle_labels:  # null check: break the link between features and labels within each day
-            y_train = _shuffle_within(train["day"].to_numpy(), y_train, rng)
+        if shuffle_labels:
             y_test = rng.permutation(y_test)
-        m = make_model(spec.model, spec.task, spec.features, spec.ridge_alpha).fit(train, y_train)
-        p = m.predict(test)
-        met = day_metrics(spec.task, y_test, p, base_rate=float(y_train.mean()) if spec.task == "dir" else None)
-        rows.append({"day": days[k], **met})
+        met = day_metrics(spec.task, y_test, m.predict(test), base_rate=float(y_train.mean()) if spec.task == "dir" else None)
+        rows.append({"day": test_day, **met})
     return pd.DataFrame(rows)
 
 
@@ -134,24 +159,24 @@ def _shuffle_within(groups: np.ndarray, y: np.ndarray, rng) -> np.ndarray:
     return out
 
 
-def choose_ridge_alpha(df: pd.DataFrame, days: list[str], spec: Spec, grid=(0.1, 1.0, 10.0, 100.0, 1000.0)) -> float:
-    """Ridge penalty by walk-forward inside the given (training) days only: mean IC over folds."""
+def choose_ridge_alpha(df: pd.DataFrame, train_days: list[str], spec: Spec, grid=(0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0)) -> float:
+    """Ridge penalty chosen by walk-forward inside the training days only (mean IC over folds)."""
+    inner = walk_folds(train_days, max(1, len(train_days) // 2))
     best, best_ic = grid[0], -np.inf
     for a in grid:
-        s = Spec(**{**spec.__dict__, "ridge_alpha": a})
-        r = walk_forward(df, days, s, first_test=max(1, len(days) // 2))
+        r = walk_forward(df, inner, Spec(**{**spec.__dict__, "ridge_alpha": a}))
         ic = r["ic"].mean() if "ic" in r else -np.inf
         if ic > best_ic:
             best, best_ic = a, ic
     return best
 
 
-def leak_canary(df: pd.DataFrame, days: list[str], target: str, first_test: int) -> float:
+def leak_canary(df: pd.DataFrame, folds: list[Fold], target: str) -> float:
     """Adds the label itself (plus noise) as a feature. A pipeline that can see leaks must report an
     absurd score for it; returns the mean IC (or AUC) it got."""
     d = df.copy()
     rng = np.random.default_rng(1)
     d["leak"] = d[target] + rng.normal(0, d[target].std() * 0.1, len(d))
     task = "dir" if target == "y_dir" else "ret"
-    r = walk_forward(d, days, Spec(task, target, ["leak"]), first_test)
+    r = walk_forward(d, folds, Spec(task, target, ["leak"]))
     return float(r["auc" if task == "dir" else "ic"].mean())

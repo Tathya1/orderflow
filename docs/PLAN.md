@@ -126,4 +126,11 @@ Features computed on the C++ side are checked against a Python implementation on
 
 ## Change log
 
-- (none yet)
+- Before any data: implementation notes (not changes to the analysis).
+  - Rows that arrive in the same microsecond are applied together before features are taken; the
+    book_snapshot_25 check breaks local-time ties by exchange timestamp.
+  - The latency labels at 10 and 50 ms use the mid at exactly t + latency (and t + latency + h),
+    looked up from the event stream; 100 and 500 ms use the 100 ms grid.
+  - The ridge penalty is chosen by walk-forward inside the first training window (dev) or all of
+    2024 (hold-out), from {0.1, 1, 10, 100, 1000, 10000}.
+  - The trading rule uses the top 5% of |predicted return|, with the threshold set on training days.

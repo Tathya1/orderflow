@@ -1,0 +1,30 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  cpp:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - {name: gcc, cxx: g++, flags: ""}
+          - {name: clang, cxx: clang++, flags: ""}
+          - {name: asan-ubsan, cxx: g++, flags: "-DCMAKE_BUILD_TYPE=Debug -DORDERFLOW_SANITIZE=ON"}
+    name: C++ (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
+      - run: CXX=${{ matrix.cxx }} cmake -S . -B build -DORDERFLOW_WERROR=ON ${{ matrix.flags }}
+      - run: cmake --build build -j
+      - run: ./build/orderflow_tests
+  python:
+    runs-on: ubuntu-24.04
+    name: Python (pipeline on synthetic markets)
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
+      - run: cmake -S . -B build && cmake --build build -j
+      - run: pip install -e ".[dev]"
+      - run: python -m pytest -q

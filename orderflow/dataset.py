@@ -98,4 +98,15 @@ def build(day_dir: Path, day: str | None = None) -> pd.DataFrame:
 
 
 def load_days(root: Path, days: list[str]) -> pd.DataFrame:
-    return pd.concat([build(Path(root) / d, d) for d in days], ignore_index=True)
+    """Concatenates days; features and labels are stored as float32 to keep a year of 100 ms samples
+    (about 10M rows) in memory."""
+    parts = []
+    for d in days:
+        df = build(Path(root) / d, d)
+        for c in df.columns:
+            if df[c].dtype == np.float64 and c != "mid2":
+                df[c] = df[c].astype(np.float32)
+        parts.append(df)
+    out = pd.concat(parts, ignore_index=True)
+    out["day"] = out["day"].astype("category")
+    return out
