@@ -11,7 +11,7 @@ you change goes in its change log with the reason, before you look at results it
 2. Report only numbers that a script printed or wrote. Say which symbol, split and days each number
    comes from. If a result looks too good (AUC > 0.75, IC > 0.3, a positive breakeven above the taker
    fee), suspect a bug and find it before writing anything.
-3. All method decisions happen on 2024 (`dev`). The 2025 hold-out runs **once**, after Tathya says
+3. All method decisions happen on 1-7 Nov (`dev`). The 8-10 Nov hold-out runs **once**, after Tathya says
    the method is frozen, from a clean commit. Do not rerun it to get a better number.
 4. Commit after each step with a clear message and push; tests must pass before every commit.
 
@@ -19,32 +19,29 @@ you change goes in its change log with the reason, before you look at results it
 
 0. **Build and test.** `cmake -S . -B build && cmake --build build -j && ./build/orderflow_tests`,
    then `pip install -e ".[dev]" && python -m pytest -q` (about 3 minutes). All must pass.
-1. **Size gate.** `python scripts/download.py --probe`. Check free disk (`df -h`). If everything does
-   not fit, apply PLAN.md's rule (drop ETHUSDT first, then the oldest months), write the decision in
-   the change log and commit it, before downloading.
-   **Quota: read before any request.** Tardis's rules (docs.tardis.dev/downloadable-csv-files/api
-   and /api/rate-limits):
+1. **Trial key and budget.** Tathya starts the Tardis free trial in his own account (one trial per
+   person; 60 GB of transfer for the whole trial; covers 1-10 Nov 2026) and creates a Data API key.
+   He sets it in the shell (`export TARDIS_API_KEY=...`); it is never written to a file, a commit or
+   the chat. The key works from one IP address at a time.
+   **Quota rules (read before any request).** From Tardis's docs (docs.tardis.dev/downloadable-csv-files/api,
+   /api/rate-limits, /faq/billing-and-subscriptions):
    - A datasets.tardis.dev request answers with a 302 redirect to a signed Wasabi storage URL. "A
      redirect to storage is valid for two hours and counts the whole file toward data transfer
      limits": the full file is charged when the link is issued, even if you read 1 byte.
-   - "HEAD requests return HTTP 404", so file sizes can't be checked for free.
-   - Fetching more of a file through an already-issued redirect URL is allowed ("request further
-     parts from the redirect URL") and costs nothing extra, because it was already charged.
-   - Over the limit, requests get HTTP 429 "This account has reached its data transfer limit" with
-     a retry-after. Keyless requests are most likely counted per IP address; the docs don't say.
-
-   What happened (2026-12-14): a probe that sized every file issued 66 links (18 GiB charged), saved
-   none of the URLs, and used up the free month (limit hit at about 20 GB; reset about 2027-01-13)
-   before any data was downloaded. Only one file (BTCUSDT trades 2024-01-01) was later recovered from
-   a signed URL that happened to be saved. So: `--probe` now sizes one day per symbol and type;
-   `download.py` requests each file's link once and retries/resumes only from that signed URL; a 429
-   stops the run. Never size every file, and never re-run a download blindly: each new link is a new
-   full charge. The full plan is about 30 GiB (BTCUSDT alone about 14 GiB), more than one free month.
-
-2. **Download.** `python scripts/download.py` (finished files are skipped without a request; a rerun re-charges any unfinished file, so check the quota first). Also
-   `python scripts/download.py --types book_snapshot_25 --months 2024-03 2025-03` for verification.
-3. **Engine checks.**
-   `python scripts/engine_checks.py --symbol BTCUSDT --days 2024-03-01 2025-03-01` (and ETHUSDT).
+   - "HEAD requests return HTTP 404", so file sizes can't be checked for free. Do not size files.
+   - Fetching more of a file through an already-issued redirect URL is allowed and costs nothing extra.
+   - Over the limit, requests get HTTP 429 "This account has reached its data transfer limit".
+   What happened before (2026-12-14): a probe that sized every keyless first-of-month file issued 66
+   links (18 GiB charged), saved none of them and used up the keyless allowance before any data was
+   downloaded. `download.py` now requests each link once, resumes only from that signed URL, logs
+   every charge in `data/raw/charged.jsonl`, stops before passing `--budget-gib` (default 55), and
+   stops on a 429. Never rerun it blindly: an unfinished file is charged again on a rerun.
+2. **Download, in this order, checking the ledger total after each command.**
+   - `python scripts/download.py` (BTCUSDT book + trades, 1-10 Nov).
+   - `python scripts/download.py --types book_snapshot_25 --days 2026-11-03` (verification).
+   - Only if the ledger shows room for it: `python scripts/download.py --symbols ETHUSDT`. If it does
+     not fit, BTCUSDT alone is the study (PLAN.md already allows this); write that in the change log.
+3. **Engine checks.** `python scripts/engine_checks.py --symbol BTCUSDT --days 2026-11-03`.
    Verify must report a 1.000000 match rate. If it does not, stop and investigate (tick size, ordering,
    snapshot handling) before extracting anything. Commit `results/engine.md`.
 4. **Extract.** `python scripts/extract_all.py --jobs 2`. Read each line: the counts of snapshots

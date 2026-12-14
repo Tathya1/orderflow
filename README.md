@@ -25,14 +25,16 @@ of scope because it needs a queue-position model this project does not have.
 3. **Measure the signal.** Queue imbalance, order-flow and trade-flow imbalance, microprice
    deviation, spread, recent return and volatility predict (a) the direction of the next mid-price
    move and (b) 1 s / 5 s / 30 s returns, with logistic/ridge regression and LightGBM, trained on
-   past months and tested on later ones.
+   earlier days and tested on later ones.
 4. **Ask whether it pays.** The breakeven fee of a simple spread-crossing rule, and how the signal
    decays when you act 10-500 ms late.
 
 ## How it guards against fooling itself
 
 - The analysis (features, horizons, models, splits, metrics) was committed before data was loaded.
-  2024 is for development; 2025 is a hold-out, run once with a frozen method, from a clean commit.
+  1-7 November 2026 is for development; 8-10 November is a hold-out, run once with a frozen method,
+  from a clean commit. (The window was moved from monthly 2024-25 samples before any order-book data
+  was downloaded; the plan's change log says why.)
 - Inference is over days, not rows (rows within a day overlap): bootstrap intervals and t-tests
   across test days.
 - Before any real result is believed, the pipeline must pass, on synthetic markets
@@ -54,7 +56,7 @@ of scope because it needs a queue-position model this project does not have.
 cmake -S . -B build && cmake --build build -j && ./build/orderflow_tests
 pip install -e ".[dev]" && python -m pytest -q          # synthetic end-to-end checks
 
-python scripts/download.py --probe                       # sizes first
+export TARDIS_API_KEY=...                                # trial key, in your shell only
 python scripts/download.py                               # raw data -> data/ (never committed)
 python scripts/extract_all.py --jobs 2
 python scripts/run_eval.py dev --symbol BTCUSDT
@@ -62,8 +64,7 @@ python scripts/run_eval.py dev --symbol BTCUSDT
 
 ## Data and licence
 
-Tardis.dev's downloadable CSVs for `binance-futures`, free without an API key for the first day of
-each month. Their terms allow personal research use and publishing derived statistics and charts,
+Tardis.dev's downloadable CSVs for `binance-futures`, 1-10 November 2026, through Tardis's free trial. Their terms allow personal research use and publishing derived statistics and charts,
 but not redistributing the data, so this repository contains no raw data. Coinbase data is not used.
 
 ## Prior work

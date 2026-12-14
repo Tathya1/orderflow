@@ -20,7 +20,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from orderflow import analysis  # noqa: E402
-from orderflow.config import DEV_MONTHS, FIRST_TEST, HOLDOUT_MONTHS, day_of  # noqa: E402
+from orderflow.config import DEV_DAYS, FIRST_TEST, HOLDOUT_DAYS  # noqa: E402
 from orderflow.dataset import load_days  # noqa: E402
 from orderflow.evaluate import fixed_folds, walk_folds  # noqa: E402
 
@@ -45,7 +45,7 @@ def main():
     a = ap.parse_args()
 
     root = a.features / a.symbol
-    dev = [day_of(m) for m in DEV_MONTHS if (root / day_of(m) / "meta.json").exists()]
+    dev = [d for d in DEV_DAYS if (root / d / "meta.json").exists()]
     if a.split == "dev":
         days, folds, alpha_days = dev, walk_folds(dev, FIRST_TEST), dev[:FIRST_TEST]
     else:
@@ -53,9 +53,9 @@ def main():
             raise SystemExit("the hold-out runs once, after the method is frozen: pass --i-froze-the-method")
         if git("status", "--porcelain", "--untracked-files=no"):
             raise SystemExit("commit your changes first: the hold-out result must point to an exact commit")
-        hold = [day_of(m) for m in HOLDOUT_MONTHS if (root / day_of(m) / "meta.json").exists()]
+        hold = [d for d in HOLDOUT_DAYS if (root / d / "meta.json").exists()]
         days, folds, alpha_days = dev + hold, fixed_folds(dev, hold), dev
-    missing = [m for m in (DEV_MONTHS if a.split == "dev" else HOLDOUT_MONTHS) if day_of(m) not in days]
+    missing = [d for d in (DEV_DAYS if a.split == "dev" else HOLDOUT_DAYS) if d not in days]
     print(f"{a.symbol} {a.split}: {len(days)} days loaded; missing: {missing or 'none'}", flush=True)
 
     t0 = time.time()
@@ -64,14 +64,14 @@ def main():
     res = analysis.run(df, folds, alpha_days, lgbm=not a.no_lgbm)
     test_days = [f[1] for f in folds]
     res["describe_test_days"] = analysis.describe(df[df["day"].isin(test_days)])
-    res["meta"] = {"symbol": a.symbol, "split": a.split, "days": days, "test_days": test_days, "missing_months": missing,
+    res["meta"] = {"symbol": a.symbol, "split": a.split, "days": days, "test_days": test_days, "missing_days": missing,
                    "commit": git("rev-parse", "HEAD"), "seconds": round(time.time() - t0)}
 
     out = ROOT / "results" / a.split
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{a.symbol}.json").write_text(json.dumps(res, indent=2, default=float) + "\n")
     md = [f"# {a.symbol}, {a.split}", "",
-          f"Test days: {', '.join(test_days)} ({len(test_days)}). Missing months: {missing or 'none'}. Commit {res['meta']['commit'][:10]}.", "",
+          f"Test days: {', '.join(test_days)} ({len(test_days)}). Missing days: {missing or 'none'}. Commit {res['meta']['commit'][:10]}.", "",
           "Means over test days with a 95% bootstrap interval over days; p is a t-test across days.", "",
           "## Direction of the next mid-price move (AUC; 0.5 = no information)", "",
           table(res["direction"], ["model", "auc", "auc_lo", "auc_hi", "auc_p", "logloss_gain", "days"]), "",

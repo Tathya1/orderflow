@@ -1,9 +1,18 @@
 #!/usr/bin/env python3
-"""Downloads the Tardis free first-of-month files into data/raw/ (never committed).
+"""Downloads the Tardis files for the planned days into data/raw/ (never committed).
 
-    python scripts/download.py --probe                 # size estimate only: run this first (PLAN.md size gate)
-    python scripts/download.py                         # book + trades for every planned day
-    python scripts/download.py --types book_snapshot_25 --months 2024-03 2025-03   # for verification
+The data window is the Tardis free trial (PLAN.md change log, 2026-12-14): days 1-10 of the previous
+calendar month, with 60 GB of data transfer for the whole trial (no reset). The trial's Data API key
+is read from the TARDIS_API_KEY environment variable and sent only to datasets.tardis.dev (never to
+the storage links, and never written to a file).
+
+    export TARDIS_API_KEY=...                           # in your shell; never in the repo
+    python scripts/download.py                          # BTCUSDT book + trades, 2026-11-01..10
+    python scripts/download.py --types book_snapshot_25 --days 2026-11-03     # verification day
+    python scripts/download.py --symbols ETHUSDT        # only if the budget allows (see --budget-gib)
+
+Every link issued is recorded in data/raw/charged.jsonl with the size charged, and the script stops
+before a new link could take the total past --budget-gib (default 55 of the trial's 60 GB).
 
 Tardis's rules for these files (docs.tardis.dev/downloadable-csv-files/api and /api/rate-limits),
 which this script is built around:
@@ -18,14 +27,14 @@ which this script is built around:
   free limit was hit at about 20 GB on 2026-12-14 (reset about 2027-01-13).
 
 So: each file's link is requested exactly once per run, and every retry or resume goes to that
-signed URL, never back to datasets.tardis.dev; the download does not size files first; the probe
-sizes one day per symbol and type and extrapolates (PLAN.md: "download one day first and measure
-it"); and an HTTP 429 stops the run instead of being treated as a missing file. Never size every
-file: on 2026-12-14 a probe that did so charged 66 files (18 GiB), used up the month and saved
-nothing.
+signed URL, never back to datasets.tardis.dev; files are never sized before downloading (sizing costs
+as much as downloading); every charge is logged and a budget stops the run; and an HTTP 429 stops
+the run instead of being treated as a missing file. On 2026-12-14 a probe that sized every file
+charged 66 files (18 GiB) of the keyless allowance and saved nothing: never repeat that.
 """
 import argparse
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -34,9 +43,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from orderflow.config import DEV_MONTHS, HOLDOUT_MONTHS, SYMBOLS, TYPES, day_of, url  # noqa: E402
+from orderflow.config import DEV_DAYS, HOLDOUT_DAYS, TYPES, url  # noqa: E402
 
 UA = {"User-Agent": "orderflow-research (github.com/Tathya1/orderflow)"}
+LEDGER_NAME = "charged.jsonl"
+
+
+def tardis_headers() -> dict:
+    """Headers for datasets.tardis.dev only. The signed storage URLs carry their own signature; an
+    Authorization header there would be rejected."""
+    key = os.environ.get("TARDIS_API_KEY", "").strip()
+    return {**UA, **({"Authorization": f"Bearer {key}"} if key else {})}
 
 
 class QuotaExceeded(SystemExit):
@@ -67,7 +84,7 @@ def resolve(u: str) -> str | None:
     """The signed storage URL for u (valid 2 h). Charges the whole file against the quota: call it
     once per file."""
     try:
-        with _no_redirect.open(urllib.request.Request(u, headers=UA), timeout=60) as r:
+        with _no_redirect.open(urllib.request.Request(u, headers=tardis_headers()), timeout=60) as r:
             raise IOError(f"expected a redirect from {u}, got HTTP {r.status}")
     except urllib.error.HTTPError as e:
         if e.code in (301, 302, 303, 307, 308) and e.headers.get("Location"):
@@ -77,22 +94,14 @@ def resolve(u: str) -> str | None:
         return None
 
 
-def size_of(u: str) -> int | None:
-    """Total size of one file, from a 1-byte range read of its signed URL. Charges the whole file."""
-    signed = resolve(u)
-    if signed is None:
-        return None
-    with urllib.request.urlopen(urllib.request.Request(signed, headers={"Range": "bytes=0-0"}), timeout=60) as r:
-        cr = r.headers.get("Content-Range")  # "bytes 0-0/<total>"
-        return int(cr.rsplit("/", 1)[1]) if cr and "/" in cr else int(r.headers.get("Content-Length") or 0)
-
-
-def fetch(u: str, dest: Path) -> int | None:
+def fetch(u: str, dest: Path, ledger: Path) -> int | None:
     """Downloads u to dest. The link is requested once; retries resume from the signed URL with a
-    Range request, and the result is checked against the Content-Range total."""
+    Range request, and the result is checked against the Content-Range total. The charge (the whole
+    file, as soon as the link is issued) is written to the ledger on the first response."""
     signed = resolve(u)
     if signed is None:
         return None
+    charged = False
     tmp = dest.with_suffix(dest.suffix + ".part")
     tmp.unlink(missing_ok=True)  # a .part from an earlier run belongs to an expired link
     for attempt in range(6):
@@ -104,6 +113,10 @@ def fetch(u: str, dest: Path) -> int | None:
                 if r.status != 206 or not cr:
                     raise IOError(f"expected a ranged response, got HTTP {r.status}")
                 total = int(cr.rsplit("/", 1)[1])
+                if not charged:
+                    with open(ledger, "a") as lf:
+                        lf.write(json.dumps({"url": u, "bytes": total, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}) + "\n")
+                    charged = True
                 while chunk := r.read(1 << 20):
                     f.write(chunk)
             if tmp.stat().st_size != total:
@@ -123,40 +136,42 @@ def fetch(u: str, dest: Path) -> int | None:
     raise SystemExit(f"failed to download {u}; {tmp} is kept")
 
 
+def charged_so_far(ledger: Path) -> tuple[int, int]:
+    """(total bytes charged, largest single file) according to the ledger."""
+    if not ledger.exists():
+        return 0, 0
+    sizes = [json.loads(line)["bytes"] for line in ledger.read_text().splitlines() if line.strip()]
+    return sum(sizes), max(sizes, default=0)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--symbols", nargs="+", default=list(SYMBOLS))
-    ap.add_argument("--months", nargs="+", default=DEV_MONTHS + HOLDOUT_MONTHS)
+    ap.add_argument("--symbols", nargs="+", default=["BTCUSDT"])
+    ap.add_argument("--days", nargs="+", default=DEV_DAYS + HOLDOUT_DAYS)
     ap.add_argument("--types", nargs="+", default=TYPES)
     ap.add_argument("--out", type=Path, default=ROOT / "data" / "raw")
-    ap.add_argument("--probe", action="store_true",
-                    help="size one day per symbol and type (--probe-month) and extrapolate; download nothing")
-    ap.add_argument("--probe-month", default="2024-03")
+    ap.add_argument("--budget-gib", type=float, default=55.0, help="stop before the ledger total could pass this")
     a = ap.parse_args()
+    if not os.environ.get("TARDIS_API_KEY") and any(not d.endswith("-01") for d in a.days):
+        raise SystemExit("set TARDIS_API_KEY (the trial's Data API key) in your shell: days other than the 1st need it")
+    a.out.mkdir(parents=True, exist_ok=True)
+    ledger = a.out / LEDGER_NAME
+    budget = a.budget_gib * 2**30
 
-    if a.probe:
-        total = 0.0
-        for sym in a.symbols:
-            for t in a.types:
-                n = size_of(url(t, sym, day_of(a.probe_month)))
-                if n is None:
-                    continue
-                est = n * len(a.months)
-                total += est
-                print(f"{sym} {t} {day_of(a.probe_month)}: {n / 2**30:.2f} GiB; x {len(a.months)} days ~ {est / 2**30:.1f} GiB", flush=True)
-        print(f"estimated total: {total / 2**30:.1f} GiB (one sampled day per symbol and type; days vary by about 2x)")
-        return
-
-    plan = [(url(t, sym, day_of(m)), a.out / sym / t / f"{day_of(m)}.csv.gz") for sym in a.symbols for m in a.months for t in a.types]
-    got = 0
+    plan = [(url(t, sym, d), a.out / sym / t / f"{d}.csv.gz") for sym in a.symbols for d in a.days for t in a.types]
     for i, (u, dest) in enumerate(plan, 1):
         if dest.exists():
-            continue
+            continue  # finished earlier: no request
+        total, largest = charged_so_far(ledger)
+        guess = max(largest, 2 * 2**30) if largest == 0 else largest * 1.5  # next file's size is unknown until charged
+        if total + guess > budget:
+            raise SystemExit(f"stopping before {dest.relative_to(a.out)}: {total / 2**30:.2f} GiB charged so far, a new file "
+                             f"could take it past the {a.budget_gib} GiB budget (raise --budget-gib only if you are sure)")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        print(f"[{i}/{len(plan)}] {dest.relative_to(a.out)}", flush=True)
-        n = fetch(u, dest)
-        got += n or 0
-    print(f"downloaded {got / 2**30:.2f} GiB this run")
+        print(f"[{i}/{len(plan)}] {dest.relative_to(a.out)} (charged so far {total / 2**30:.2f} GiB)", flush=True)
+        fetch(u, dest, ledger)
+    total, _ = charged_so_far(ledger)
+    print(f"done; {total / 2**30:.2f} GiB charged in total according to {ledger}")
 
 
 if __name__ == "__main__":

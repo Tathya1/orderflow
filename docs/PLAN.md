@@ -21,7 +21,9 @@ not in this plan is reported as exploratory.
   book updates; `amount` is the new absolute size, 0 removes the level; `is_snapshot` marks a reset),
   `trades` (`side` is the aggressor), and `book_snapshot_25` (used only to verify the book rebuild).
 - Instruments: `BTCUSDT` (primary) and `ETHUSDT` (replication).
-- Days: the 1st of every month, **2024-01 to 2025-12** (24 days per instrument).
+- Days: ~~the 1st of every month, 2024-01 to 2025-12~~ **superseded on 2026-12-14, before any
+  book data was downloaded: 2026-11-01 to 2026-11-10** (10 consecutive days, Tardis free trial). See
+  the change log.
 - Clock: every feature uses **`local_timestamp`** (when the message reached the collector), never the
   exchange timestamp, so a feature only uses information that had actually arrived.
 - Licence: Tardis's terms allow personal research use and publishing derived statistics and charts,
@@ -71,6 +73,9 @@ Features computed on the C++ side are checked against a Python implementation on
 
 ## Splits
 
+- *(Superseded on 2026-12-14, see the change log: development is now 2026-11-01..07 with walk-forward
+  train on days 1..k, test on day k+1 for k = 3..6; the hold-out is 2026-11-08..10, models trained on
+  all of 1..7 Nov. The original text follows.)*
 - **Development:** 2024 (12 days per instrument). Walk-forward: train on months 1..k, test on month
   k+1, for k = 6..11. All method decisions are made here.
 - **Hold-out:** 2025 (12 days). Touched **once**, after the method is frozen, with models trained on
@@ -132,5 +137,23 @@ Features computed on the C++ side are checked against a Python implementation on
   - The latency labels at 10 and 50 ms use the mid at exactly t + latency (and t + latency + h),
     looked up from the event stream; 100 and 500 ms use the 100 ms grid.
   - The ridge penalty is chosen by walk-forward inside the first training window (dev) or all of
-    2024 (hold-out), from {0.1, 1, 10, 100, 1000, 10000}.
+    2024 (hold-out), from {0.1, 1, 10, 100, 1000, 10000}. (After the 2026-12-14 change: the first 3
+    dev days, and all 7 dev days for the hold-out.)
   - The trading rule uses the top 5% of |predicted return|, with the threshold set on training days.
+- **2026-12-14: data window changed, before any order-book data was downloaded.**
+  - Why: the keyless first-of-month route hit Tardis's data-transfer limit while sizing files (each
+    issued link is charged in full; see RUNBOOK step 1). The only file obtained is BTCUSDT trades
+    for 2024-01-01, which has not been opened beyond a format check and is not used. No feature,
+    label or result has been computed on real data, so this change cannot be shaped by results.
+  - New data: the Tardis free trial (one per person; 60 GB of transfer; covers days 1-10 of the
+    previous calendar month), i.e. **2026-11-01 to 2026-11-10**, `binance-futures`, BTCUSDT first;
+    ETHUSDT only if the transfer budget allows after BTCUSDT and the verification file.
+  - New splits: development **1-7 Nov** (walk-forward: train on days 1..k, test day k+1, k = 3..6,
+    so 4 test days); hold-out **8-10 Nov** (3 days), run once with models trained on all 7 dev days.
+    Ridge penalty chosen on the first 3 dev days (dev) or all 7 (hold-out). book_snapshot_25 is
+    checked on 3 Nov (one dev day).
+  - Unchanged: features, targets, horizons, models, metrics, inference over days, null and leak
+    checks, costs and latency analysis.
+  - Consequences, stated now: 10 consecutive days are one market regime rather than two years, and
+    with 4 dev and 3 hold-out test days the day-level intervals will be wide. Results will be
+    reported as evidence from these 10 days, not as a general law.
