@@ -100,6 +100,11 @@ AUC (0.5 = no information). Univariate rows use one feature; "all" uses all elev
 | all (linear) | 0.701 [0.685, 0.713] | 0.697 [0.678, 0.713] |
 | all (lgbm) | 0.701 [0.683, 0.714] | 0.699 [0.680, 0.714] |
 
+By test day, the linear model's AUC is 0.706, 0.715, 0.704 and 0.678 on BTCUSDT (4, 5, 6 and 7 Nov)
+and 0.699, 0.718, 0.702 and 0.670 on ETHUSDT. 7 Nov, a Saturday, is the weakest day on both symbols.
+1 Nov (a training day) and 8 Nov (in the hold-out) are also weekend days (Sundays); every other day is a
+weekday.
+
 Log-loss improves on the base rate by 0.067 (BTCUSDT) and 0.062 (ETHUSDT) nats per prediction with
 the linear model. Nearly all of the information is in the size at the best bid and ask: depth to
 5 or 10 levels, order flow, trade flow, recent return and volatility add nothing on top of `qi1`,
@@ -131,7 +136,9 @@ The 1 s IC is above the 0.3 this project treats as suspicious, so it was checked
 reported (slice check above; the same IC from `qi1` alone, with no model; almost unchanged when
 entry is delayed 10 ms, which a look-ahead bug would not survive). It is high because 64-72% of
 1-second returns are exactly zero (on the checked slices), so at 1 s the IC mostly measures the direction of the next move,
-whose AUC is 0.70. R² stays near zero: the sign is predictable, the size much less so.
+whose AUC is 0.70. R² against a zero forecast stays near zero, and for the BTCUSDT 1 s linear model it is
+negative (-0.025): its predicted sizes are worse than predicting no move at all, even though their
+ranking is informative. The sign is predictable; the size much less so.
 
 The ridge penalty is chosen by walk-forward inside the first three dev days, from a grid that was
 extended from 1e4 to 1e7 on 2026-12-15 (PLAN.md change log) because the inner IC was still rising at
@@ -184,8 +191,9 @@ it: the results are breakeven fees.
 
 - It does not show that passive (maker) orders could profit from the signal: that needs a model of
   queue position and fills, which is out of scope.
-- Seven development days in one ten-day window; the intervals are over 4 test days. The hold-out
-  (8-10 Nov) will be run once, with the method frozen, and reported here whatever it shows.
+- Seven development days in one ten-day window (including two weekend days, 1 and 7 Nov); the intervals are over 4 test days. The hold-out
+  (8-10 Nov; 8 Nov is a Sunday) will be run once, with the method frozen, and reported here whatever it
+  shows.
 - "Latency" is the delay between a sample and the mid used as entry price, on Tardis's arrival
   clock; real order-entry latency and queueing at the exchange are not modelled.
 
