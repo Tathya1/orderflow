@@ -59,7 +59,7 @@ and model are in [results/dev/BTCUSDT.md](results/dev/BTCUSDT.md) and
 alone ranks the direction of the next mid-price change with an AUC of 0.70 on both BTCUSDT and
 ETHUSDT, and the 1-second return with a rank correlation (IC) of 0.32. The information fades with
 horizon (IC 0.27 / 0.24 at 5 s, 0.14 / 0.10 at 30 s) and with delay. But it is small in money: the
-simple rule below captures 0.37-0.70 bp per trade with no delay, so it breaks even at a fee of at most 0.34 bp per
+simple rule below captures 0.37-0.73 bp per trade with no delay, so it breaks even at a fee of at most 0.34 bp per
 side, about 15 times below Binance's 5 bp taker fee. The signal is real and not tradeable as a
 taker, which is what the plan said to expect.
 
@@ -76,7 +76,7 @@ taker, which is what the plan said to expect.
 | check | expected | BTCUSDT | ETHUSDT |
 |---|---|---|---|
 | shuffled labels, AUC (next move) | 0.5 | 0.4997 | 0.5001 |
-| shuffled labels, IC (5 s) | 0 | -0.0004 | -0.0004 |
+| shuffled labels, IC (5 s) | 0 | -0.0004 | -0.0006 |
 | leak canary, IC (5 s) | near 1 | 0.878 | 0.922 |
 | leak canary, AUC (next move) | near 1 | 1.000 | 1.000 |
 
@@ -118,13 +118,13 @@ share of correct signs among the 10% largest predictions where the price moved.
 | horizon | model | BTCUSDT IC [95% CI] | BTCUSDT R² vs 0 | BTCUSDT hit (top 10%) | ETHUSDT IC [95% CI] | ETHUSDT R² vs 0 | ETHUSDT hit (top 10%) |
 |---|---|---|---|---|---|---|---|
 | 1 s | qi1 | 0.324 [0.260, 0.366] |  |  | 0.323 [0.292, 0.346] |  |  |
-| 1 s | all (linear) | 0.319 [0.257, 0.361] | -0.027 | 0.88 | 0.318 [0.289, 0.342] | 0.001 | 0.86 |
+| 1 s | all (linear) | 0.319 [0.257, 0.361] | -0.025 | 0.88 | 0.319 [0.290, 0.343] | 0.012 | 0.87 |
 | 1 s | all (lgbm) | 0.327 [0.263, 0.371] | 0.055 | 0.86 | 0.325 [0.299, 0.349] | 0.052 | 0.83 |
 | 5 s | qi1 | 0.267 [0.243, 0.312] |  |  | 0.238 [0.198, 0.314] |  |  |
-| 5 s | all (linear) | 0.266 [0.239, 0.314] | 0.006 | 0.78 | 0.238 [0.197, 0.315] | 0.022 | 0.74 |
+| 5 s | all (linear) | 0.266 [0.239, 0.313] | 0.008 | 0.78 | 0.238 [0.197, 0.315] | 0.022 | 0.74 |
 | 5 s | all (lgbm) | 0.263 [0.232, 0.316] | 0.028 | 0.75 | 0.235 [0.189, 0.318] | 0.025 | 0.71 |
 | 30 s | qi1 | 0.137 [0.085, 0.234] |  |  | 0.098 [0.070, 0.149] |  |  |
-| 30 s | all (linear) | 0.136 [0.082, 0.239] | 0.014 | 0.63 | 0.096 [0.064, 0.152] | 0.006 | 0.58 |
+| 30 s | all (linear) | 0.136 [0.083, 0.239] | 0.014 | 0.63 | 0.097 [0.067, 0.153] | 0.007 | 0.58 |
 | 30 s | all (lgbm) | 0.128 [0.073, 0.232] | 0.006 | 0.61 | 0.093 [0.062, 0.151] | 0.000 | 0.57 |
 
 The 1 s IC is above the 0.3 this project treats as suspicious, so it was checked before being
@@ -132,6 +132,13 @@ reported (slice check above; the same IC from `qi1` alone, with no model; almost
 entry is delayed 10 ms, which a look-ahead bug would not survive). It is high because 64-72% of
 1-second returns are exactly zero (on the checked slices), so at 1 s the IC mostly measures the direction of the next move,
 whose AUC is 0.70. R² stays near zero: the sign is predictable, the size much less so.
+
+The ridge penalty is chosen by walk-forward inside the first three dev days, from a grid that was
+extended from 1e4 to 1e7 on 2026-12-15 (PLAN.md change log) because the inner IC was still rising at
+the old top. It now peaks inside the grid: 1e5 for BTCUSDT at every horizon, 1e6 / 1e5 / 1e6 for
+ETHUSDT at 1 / 5 / 30 s, with the IC falling again at 1e7. The choice matters little: over the whole
+grid the inner IC moves by at most 0.009, and the test-day IC of the linear model changed by at most 0.0012 (ETHUSDT 1 s, 0.3180 to 0.3192)
+([ridge_grid_after.txt](results/dev/ridge_grid_after.txt)).
 
 ### Is it tradeable? Costs and latency
 
@@ -142,21 +149,21 @@ Spread paid is small (0.015 bp BTCUSDT, 0.046 bp ETHUSDT per round trip).
 
 | horizon | latency | BTCUSDT IC | BTCUSDT gross move (bp) | BTCUSDT breakeven fee/side (bp) [95% CI] | ETHUSDT IC | ETHUSDT gross move (bp) | ETHUSDT breakeven fee/side (bp) [95% CI] |
 |---|---|---|---|---|---|---|---|
-| 1 s | 0 ms | 0.319 | 0.37 | 0.18 [0.12, 0.22] | 0.318 | 0.46 | 0.21 [0.14, 0.25] |
-| 1 s | 10 ms | 0.314 | 0.35 | 0.17 [0.11, 0.21] | 0.311 | 0.43 | 0.19 [0.13, 0.23] |
-| 1 s | 50 ms | 0.296 | 0.30 | 0.14 [0.09, 0.17] | 0.289 | 0.36 | 0.15 [0.11, 0.19] |
-| 1 s | 100 ms | 0.278 | 0.25 | 0.12 [0.08, 0.15] | 0.267 | 0.30 | 0.13 [0.09, 0.15] |
-| 1 s | 500 ms | 0.201 | 0.12 | 0.05 [0.04, 0.07] | 0.176 | 0.13 | 0.04 [0.03, 0.05] |
+| 1 s | 0 ms | 0.319 | 0.37 | 0.18 [0.12, 0.22] | 0.319 | 0.47 | 0.21 [0.15, 0.25] |
+| 1 s | 10 ms | 0.314 | 0.35 | 0.17 [0.11, 0.21] | 0.313 | 0.44 | 0.20 [0.14, 0.24] |
+| 1 s | 50 ms | 0.296 | 0.30 | 0.14 [0.09, 0.17] | 0.290 | 0.36 | 0.16 [0.11, 0.18] |
+| 1 s | 100 ms | 0.279 | 0.25 | 0.12 [0.08, 0.15] | 0.268 | 0.30 | 0.13 [0.10, 0.15] |
+| 1 s | 500 ms | 0.202 | 0.12 | 0.05 [0.04, 0.07] | 0.177 | 0.13 | 0.04 [0.04, 0.05] |
 | 5 s | 0 ms | 0.266 | 0.60 | 0.29 [0.22, 0.34] | 0.238 | 0.67 | 0.31 [0.26, 0.34] |
-| 5 s | 10 ms | 0.264 | 0.57 | 0.28 [0.21, 0.32] | 0.235 | 0.64 | 0.30 [0.26, 0.33] |
-| 5 s | 50 ms | 0.255 | 0.51 | 0.25 [0.20, 0.29] | 0.225 | 0.56 | 0.26 [0.23, 0.28] |
-| 5 s | 100 ms | 0.246 | 0.46 | 0.22 [0.18, 0.26] | 0.214 | 0.50 | 0.23 [0.21, 0.24] |
+| 5 s | 10 ms | 0.264 | 0.57 | 0.28 [0.21, 0.32] | 0.235 | 0.64 | 0.30 [0.26, 0.32] |
+| 5 s | 50 ms | 0.255 | 0.51 | 0.25 [0.20, 0.28] | 0.225 | 0.56 | 0.26 [0.23, 0.28] |
+| 5 s | 100 ms | 0.246 | 0.46 | 0.22 [0.18, 0.26] | 0.214 | 0.49 | 0.22 [0.21, 0.24] |
 | 5 s | 500 ms | 0.202 | 0.28 | 0.13 [0.12, 0.15] | 0.165 | 0.29 | 0.12 [0.10, 0.15] |
-| 30 s | 0 ms | 0.136 | 0.69 | 0.34 [0.24, 0.43] | 0.096 | 0.68 | 0.31 [0.21, 0.42] |
-| 30 s | 10 ms | 0.135 | 0.67 | 0.33 [0.23, 0.42] | 0.095 | 0.65 | 0.30 [0.20, 0.41] |
-| 30 s | 50 ms | 0.131 | 0.61 | 0.30 [0.19, 0.38] | 0.092 | 0.59 | 0.27 [0.16, 0.37] |
-| 30 s | 100 ms | 0.128 | 0.56 | 0.27 [0.16, 0.35] | 0.088 | 0.54 | 0.24 [0.13, 0.33] |
-| 30 s | 500 ms | 0.111 | 0.38 | 0.18 [0.07, 0.27] | 0.069 | 0.36 | 0.16 [0.03, 0.23] |
+| 30 s | 0 ms | 0.136 | 0.70 | 0.34 [0.25, 0.42] | 0.097 | 0.73 | 0.34 [0.24, 0.44] |
+| 30 s | 10 ms | 0.135 | 0.68 | 0.33 [0.24, 0.41] | 0.096 | 0.70 | 0.33 [0.23, 0.43] |
+| 30 s | 50 ms | 0.132 | 0.62 | 0.30 [0.20, 0.38] | 0.092 | 0.63 | 0.29 [0.20, 0.38] |
+| 30 s | 100 ms | 0.129 | 0.57 | 0.28 [0.17, 0.35] | 0.088 | 0.57 | 0.26 [0.17, 0.34] |
+| 30 s | 500 ms | 0.111 | 0.39 | 0.19 [0.08, 0.27] | 0.069 | 0.38 | 0.17 [0.06, 0.24] |
 
 **Reference fee:** Binance USDⓈ-M futures, regular user (VIP 0): maker 0.02%, **taker 0.05% = 5 bp
 per side**, from Binance's futures fee FAQ (binance.com, page dated "Updated on 2026-05-01"), read on
@@ -166,11 +173,11 @@ it: the results are breakeven fees.
 
 ![Latency decay and breakeven fee, BTCUSDT dev](results/dev/figures/BTCUSDT_latency_costs.png)
 
-- **Breakeven vs fee:** the best breakeven is 0.34 bp per side (BTCUSDT, 30 s, no delay), about 15
+- **Breakeven vs fee:** the best breakeven is 0.34 bp per side (both symbols at 30 s, no delay), about 15
   times below the 5 bp taker fee. Even a zero-latency taker loses money on every horizon, on both
   symbols.
-- **Latency decay:** at 1 s, IC falls from 0.319 with no delay to 0.296 at 50 ms, 0.278 at 100 ms and
-  0.201 at 500 ms (BTCUSDT; ETHUSDT 0.318 to 0.176). The captured move falls faster: at 500 ms it is
+- **Latency decay:** at 1 s, IC falls from 0.319 with no delay to 0.296 at 50 ms, 0.279 at 100 ms and
+  0.202 at 500 ms (BTCUSDT; ETHUSDT 0.319 to 0.177). The captured move falls faster: at 500 ms it is
   a third of the no-delay value (0.12 vs 0.37 bp). Longer horizons decay more slowly.
 
 ### What this does not show
