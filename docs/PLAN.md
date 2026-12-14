@@ -1,0 +1,129 @@
+# orderflow: plan and pre-registered analysis
+
+**Question.** How much does the state of the limit order book (how much is queued to buy vs to sell,
+and which side has been trading aggressively) tell you about the next few seconds of price moves in
+Binance's BTC and ETH perpetual futures, measured strictly out of sample? Is that information large
+enough to pay for trading on it, and how fast does it decay with latency?
+
+This is a research project, not a trading bot. No money is traded. The expected and acceptable
+outcome is "the signal is real and statistically strong, but smaller than the cost of acting on it as
+a taker": the point is to measure it honestly.
+
+This file is written **before any real data is loaded**. The analysis choices below (features,
+horizons, models, splits, metrics, hold-out) are fixed here so that results cannot quietly shape the
+method. Anything changed later is logged at the bottom with the reason, and anything tried that is
+not in this plan is reported as exploratory.
+
+## Data
+
+- Source: [Tardis.dev](https://tardis.dev) downloadable CSVs for `binance-futures`, which are free
+  without an API key for the **first day of each month**. Types: `incremental_book_L2` (full-depth
+  book updates; `amount` is the new absolute size, 0 removes the level; `is_snapshot` marks a reset),
+  `trades` (`side` is the aggressor), and `book_snapshot_25` (used only to verify the book rebuild).
+- Instruments: `BTCUSDT` (primary) and `ETHUSDT` (replication).
+- Days: the 1st of every month, **2024-01 to 2025-12** (24 days per instrument).
+- Clock: every feature uses **`local_timestamp`** (when the message reached the collector), never the
+  exchange timestamp, so a feature only uses information that had actually arrived.
+- Licence: Tardis's terms allow personal research use and publishing derived statistics and charts,
+  but not redistributing the data. **Raw data is never committed**; `data/` is git-ignored and
+  `scripts/download.py` fetches it. Coinbase data is not used (its terms forbid ML use).
+- Size gate: download one day first and measure it. If the full set would not fit the machine, cut
+  ETHUSDT first, then the oldest months, and record the decision here before looking at any result.
+
+## Pipeline
+
+1. **C++20 book engine** (`cpp/`): streams the gzipped CSV, rebuilds the book (snapshot resets,
+   skips pre-snapshot updates), and on a **100 ms grid of local time** writes the features below to
+   NumPy `.npy` files. Two book implementations: a flat tick-indexed ladder (fast path) and a
+   `std::map` reference; a randomised test checks they agree after every update.
+2. **Correctness checks:** the rebuilt top 25 levels must match `book_snapshot_25` at its timestamps;
+   a slow Python reference rebuild must match the C++ output on a slice.
+3. **Python research** (`orderflow/`): labels, walk-forward evaluation, statistics, plots.
+
+## Targets (labels)
+
+- **Primary, event time:** the direction of the **next change of the mid price** (up/down), given the
+  book now (Gould & Bonart's queue-imbalance setting).
+- **Secondary, clock time:** mid-price return over **h = 1 s, 5 s, 30 s**, in basis points.
+- Mid = (best bid + best ask) / 2. Labels never use information before their own start time.
+
+## Features (fixed list)
+
+1. `qi1`: level-1 queue imbalance, (bid size - ask size) / (bid size + ask size).
+2. `qi5`, `qi10`: the same over the top 5 / 10 levels on each side.
+3. `ofi_1s`, `ofi_5s`: order-flow imbalance (Cont, Kukanov & Stoikov 2014) summed over the last 1 s / 5 s.
+4. `tfi_1s`, `tfi_5s`: signed aggressor volume (buys minus sells) over the last 1 s / 5 s.
+5. `micro_dev`: microprice minus mid, in ticks (level-1 size-weighted price; Stoikov 2018 refines this).
+6. `spread`: in ticks.
+7. `ret_5s`: mid return over the last 5 s (short-term reversal/momentum).
+8. `vol_30s`: realised volatility of mid over the last 30 s.
+
+Features computed on the C++ side are checked against a Python implementation on a slice.
+
+## Models
+
+- Per-feature univariate fits (interpretable effect sizes).
+- **Logistic regression** (primary target) and **ridge regression** (secondary targets) on all
+  features, standardised on the training days only; the ridge penalty is chosen by walk-forward
+  validation inside the training period.
+- **LightGBM** with one fixed, small configuration, as a check for non-linearity. It is not tuned on
+  test data.
+
+## Splits
+
+- **Development:** 2024 (12 days per instrument). Walk-forward: train on months 1..k, test on month
+  k+1, for k = 6..11. All method decisions are made here.
+- **Hold-out:** 2025 (12 days). Touched **once**, after the method is frozen, with models trained on
+  all of 2024. The commit that runs it is tagged `holdout-run`.
+- Days are separate calendar days a month apart, so labels never straddle a train/test boundary
+  (no purging needed); within a day, nothing from the test day is used to fit anything.
+
+## Metrics and inference
+
+- Primary target: **AUC** and **log-loss** vs the base rate, and a calibration curve
+  (predicted vs realised P(up) in deciles).
+- Secondary targets: **information coefficient** (Spearman correlation of prediction and realised
+  return), out-of-sample R² against a **zero** forecast, and hit rate when |prediction| is large.
+- Inference is done **over days**, not over rows: rows within a day overlap and are autocorrelated.
+  The per-day metric is averaged and reported with a block bootstrap (resampling days) 95% interval,
+  and a t-test across days.
+- Every horizon x feature x model result is reported, not only the best.
+
+## Null checks and leak tests (must pass before any real result is believed)
+
+- **Shuffled labels** (within each day): AUC must be ~0.5 and IC ~0.
+- **Leak canary:** a deliberately leaked feature (the future return itself) must be detected as
+  absurdly predictive, proving the pipeline can see a leak; and every real feature is checked to use
+  only data timestamped at or before its sample time.
+- **Planted-signal test** on synthetic data: inject a known imbalance effect into simulated books and
+  check the pipeline recovers its size; with no effect injected it must find none.
+
+## Is it tradeable? (costs and latency)
+
+- **Breakeven cost:** for a simple rule (cross the spread when |predicted move| > threshold, hold for
+  h), the average gross move captured per trade in bp, compared with the round-trip taker cost
+  (fees + half the spread on each side). The current Binance fee schedule is read from Binance's
+  site at run time and recorded with its date; the result is reported as a breakeven fee, so it does
+  not depend on one fee level.
+- **Latency decay:** repeat the evaluation acting 0, 10, 50, 100, 500 ms after the signal.
+- Market making (passive orders) is **out of scope**: it needs a queue-position model, and claiming
+  maker profits without one would be wrong. The README says so.
+
+## Deliverables
+
+- README: question, data, method, results (tables + plots), what it does not show.
+- Book engine benchmark: updates/s and per-update latency (p50/p99), flat ladder vs `std::map`,
+  with machine details.
+- `docs/STUDY.md`: the concepts behind each result, for interviews.
+
+## Prior work (to be cited and verified)
+
+- R. Cont, A. Kukanov, S. Stoikov, "The Price Impact of Order Book Events", *Journal of Financial
+  Econometrics*, 2014.
+- S. Stoikov, "The micro-price: a high-frequency estimator of future prices", *Quantitative Finance*, 2018.
+- M. Gould, J. Bonart, "Queue imbalance as a one-tick-ahead price predictor in a limit order book",
+  *Market Microstructure and Liquidity*, 2016.
+
+## Change log
+
+- (none yet)

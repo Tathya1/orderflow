@@ -1,0 +1,7 @@
+data/
+*.csv.gz
+build/
+__pycache__/
+*.egg-info/
+.venv/
+results/raw/
