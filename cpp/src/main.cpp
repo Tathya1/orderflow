@@ -233,10 +233,14 @@ void bench_one(const char* name, const std::vector<BookRow>& rows, const std::ve
         }
         ns.push_back(std::chrono::duration<double, std::nano>(Clock::now() - t0).count());
     }
+    const std::size_t worst = static_cast<std::size_t>(std::max_element(ns.begin(), ns.end()) - ns.begin());
+    const std::size_t worst_rows = batch_end[worst] - (worst == 0 ? 0 : batch_end[worst - 1]);
     const Pct p = percentiles(ns);
     g_sink = g_sink + sink;
     std::printf("%-6s per message (apply + top-10 both sides): p50 %.0f ns, p99 %.0f ns, p99.9 %.0f ns, max %.0f ns over %zu messages\n", name,
                 p.p50, p.p99, p.p999, p.max, ns.size());
+    std::printf("%-6s slowest message: #%zu of %zu (%zu updates, local_ts %" PRId64 ")\n", name, worst + 1, ns.size(), worst_rows,
+                rows[batch_end[worst] - 1].local_ts);
 }
 
 int bench(const Opts& o) {

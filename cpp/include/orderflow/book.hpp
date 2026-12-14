@@ -15,7 +15,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <algorithm>
+#include <chrono>
 #include <climits>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <stdexcept>
@@ -140,6 +143,8 @@ private:
     void ensure(std::int64_t tick) {
         const auto n = static_cast<std::int64_t>(side_[0].size.size());
         if (n > 0 && tick >= base_ && tick < base_ + n) return;
+        const auto t0 = std::chrono::steady_clock::now();
+        const std::int64_t old_base = base_;
         std::int64_t lo = n == 0 ? tick : std::min(base_, tick);
         std::int64_t hi = n == 0 ? tick + 1 : std::max(base_ + n, tick + 1);
         const std::int64_t margin = std::max<std::int64_t>(4096, (hi - lo) / 2);
@@ -152,6 +157,21 @@ private:
             sd.size.swap(grown);
         }
         base_ = lo;
+        if (debug()) {  // ORDERFLOW_DEBUG=1: one line per growth, to stderr
+            const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+            std::fprintf(stderr, "ladder grow: tick %lld outside [%lld, %lld) (%lld ticks) -> [%lld, %lld) (%lld ticks), "
+                         "%.1f MiB for both sides, %.0f us\n",
+                         static_cast<long long>(tick), static_cast<long long>(old_base), static_cast<long long>(old_base + n),
+                         static_cast<long long>(n), static_cast<long long>(lo), static_cast<long long>(hi), static_cast<long long>(hi - lo),
+                         2.0 * static_cast<double>(hi - lo) * sizeof(double) / (1 << 20), us);
+        }
+    }
+    static bool debug() {
+        static const bool on = [] {
+            const char* v = std::getenv("ORDERFLOW_DEBUG");
+            return v != nullptr && *v != '\0' && *v != '0';
+        }();
+        return on;
     }
 
     SideData side_[2];

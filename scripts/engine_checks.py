@@ -10,6 +10,7 @@
    machine and compiler recorded so the numbers can be reproduced.
 """
 import argparse
+import os
 import platform
 import subprocess
 import sys
@@ -22,8 +23,8 @@ from orderflow.config import SYMBOLS  # noqa: E402
 BIN = ROOT / "build" / "orderflow_cpp"
 
 
-def sh(cmd) -> tuple[int, str]:
-    r = subprocess.run(cmd, capture_output=True, text=True)
+def sh(cmd, env=None) -> tuple[int, str]:
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env)
     return r.returncode, (r.stdout + r.stderr).strip()
 
 
@@ -37,7 +38,9 @@ def main():
     lines = [f"# Book engine checks: {a.symbol}", ""]
     cpu = sh(["sh", "-c", "lscpu | grep 'Model name' | head -1"])[1] or platform.processor()
     cxx = sh(["sh", "-c", "grep CMAKE_CXX_COMPILER: build/CMakeCache.txt; c++ --version | head -1"])[1]
-    lines += [f"Machine: {cpu.replace('Model name:', '').strip()}; {platform.system()} {platform.release()}", f"Compiler: {cxx}", ""]
+    power = sh(["sh", "-c", "cat /sys/class/power_supply/*/status 2>/dev/null | paste -sd/; cat /sys/firmware/acpi/platform_profile 2>/dev/null"])[1]
+    lines += [f"Machine: {cpu.replace('Model name:', '').strip()}; {platform.system()} {platform.release()}",
+              f"Power (battery status; platform profile): {'; '.join(power.splitlines()) or 'unknown'}", f"Compiler: {cxx}", ""]
     ok_all = True
     for day in a.days:
         book = a.raw / a.symbol / "incremental_book_L2" / f"{day}.csv.gz"
@@ -48,8 +51,10 @@ def main():
                 code, out = sh([str(BIN), "verify", "--book", str(book), "--snap25", str(snap), "--tick", tick, "--impl", impl])
                 ok_all &= code == 0
                 lines += [f"verify ({impl}):", "```", out, "```", ""]
-        code, out = sh([str(BIN), "bench", "--book", str(book), "--tick", tick])
-        lines += ["bench:", "```", out, "```", ""]
+        # ORDERFLOW_DEBUG=1: the ladder logs each array growth (range, size, time) to stderr, printed
+        # after the bench lines, so the slowest message can be matched to a growth.
+        code, out = sh([str(BIN), "bench", "--book", str(book), "--tick", tick], env={**os.environ, "ORDERFLOW_DEBUG": "1"})
+        lines += ["bench (ladder growth log at the end):", "```", out, "```", ""]
     out = ROOT / "results" / "engine.md"
     out.parent.mkdir(exist_ok=True)
     out.write_text("\n".join(lines))
