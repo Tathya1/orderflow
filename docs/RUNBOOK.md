@@ -40,7 +40,8 @@ you change goes in its change log with the reason, before you look at results it
    `download.py` now handles both answers: it always asks for a byte range, follows a redirect once
    and retries only from that signed URL, resumes a direct transfer from the last byte received,
    checks the gzip header and Tardis's MD5, logs each file once in `data/raw/charged.jsonl`, stops
-   before passing `--budget-gib` (default 55), and stops on any 4xx/429 or unexpected answer. Never
+   before passing `--budget-gib` (default 50 GiB = 53.7 GB; the trial's
+   60 GB is decimal, about 55.9 GiB), and stops on any 4xx/429 or unexpected answer. Never
    rerun it blindly.
 2. **Download, in this order, checking the ledger total after each command.**
    - `python scripts/download.py` (BTCUSDT book + trades, 1-10 Nov).

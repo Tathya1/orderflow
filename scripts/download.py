@@ -12,7 +12,8 @@ the storage links, and never written to a file).
     python scripts/download.py --symbols ETHUSDT        # only if the budget allows (see --budget-gib)
 
 Every file is recorded once in data/raw/charged.jsonl with its full size, and the script stops
-before a new file could take the total past --budget-gib (default 55 of the trial's 60 GB).
+before a new file could take the total past --budget-gib (default 50 GiB = 53.7 GB; the trial's 60 GB
+is decimal, about 55.9 GiB, and the usage page may also count the stopped first request).
 
 Tardis's rules for these files (docs.tardis.dev/downloadable-csv-files/api and /api/rate-limits, and
 its official client tardis-dev 5.1.3, tardis_dev/_http.py), which this script is built around:
@@ -158,6 +159,9 @@ def fetch(u: str, dest: Path, ledger: Path) -> int:
                 actual = h.hexdigest()
                 if actual != md5.strip('"').lower():
                     raise SystemExit(f"MD5 mismatch for {u} ({actual} != {md5}); stopping ({tmp} kept)")
+                print(f"    md5 ok ({actual})", flush=True)
+            else:
+                print("    no md5 sent by Tardis; size and gzip header checked only", flush=True)
             tmp.rename(dest)
             return total
         except urllib.error.HTTPError as e:
@@ -195,7 +199,7 @@ def main():
     ap.add_argument("--days", nargs="+", default=DEV_DAYS + HOLDOUT_DAYS)
     ap.add_argument("--types", nargs="+", default=TYPES)
     ap.add_argument("--out", type=Path, default=ROOT / "data" / "raw")
-    ap.add_argument("--budget-gib", type=float, default=55.0, help="stop before the ledger total could pass this")
+    ap.add_argument("--budget-gib", type=float, default=50.0, help="stop before the ledger total could pass this")
     ap.add_argument("--stop-above-gib", type=float, default=3.0, help="stop after any single file larger than this")
     a = ap.parse_args()
     if not os.environ.get("TARDIS_API_KEY") and any(not d.endswith("-01") for d in a.days):
