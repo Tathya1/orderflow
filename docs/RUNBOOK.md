@@ -25,17 +25,23 @@ you change goes in its change log with the reason, before you look at results it
    the chat. The key works from one IP address at a time.
    **Quota rules (read before any request).** From Tardis's docs (docs.tardis.dev/downloadable-csv-files/api,
    /api/rate-limits, /faq/billing-and-subscriptions):
-   - A datasets.tardis.dev request answers with a 302 redirect to a signed Wasabi storage URL. "A
-     redirect to storage is valid for two hours and counts the whole file toward data transfer
-     limits": the full file is charged when the link is issued, even if you read 1 byte.
+   - datasets.tardis.dev answers either with a **redirect** (302 to a signed storage URL: "valid for
+     two hours and counts the whole file toward data transfer limits", even if you read 1 byte) or
+     **directly** with the file (206 for a Range request, 200 otherwise, plus an `x-md5` header).
+     The docs don't say which account gets which; Tardis's official client (tardis-dev 5.1.3) says
+     low-cost accounts get the redirect. Keyless requests were redirected; the trial key is answered
+     directly. Transfer limits count "compressed data sent".
    - "HEAD requests return HTTP 404", so file sizes can't be checked for free. Do not size files.
-   - Fetching more of a file through an already-issued redirect URL is allowed and costs nothing extra.
    - Over the limit, requests get HTTP 429 "This account has reached its data transfer limit".
-   What happened before (2026-12-14): a probe that sized every keyless first-of-month file issued 66
-   links (18 GiB charged), saved none of them and used up the keyless allowance before any data was
-   downloaded. `download.py` now requests each link once, resumes only from that signed URL, logs
-   every charge in `data/raw/charged.jsonl`, stops before passing `--budget-gib` (default 55), and
-   stops on a 429. Never rerun it blindly: an unfinished file is charged again on a rerun.
+   What happened before (2026-12-14): a keyless probe that sized every first-of-month file issued 66
+   links (18 GiB charged) and saved nothing. Later the same day the first keyed request (BTCUSDT
+   book, 1 Nov) was answered directly with HTTP 200, which the downloader didn't expect, so it
+   stopped after the headers; check the trial's usage page for what that request cost.
+   `download.py` now handles both answers: it always asks for a byte range, follows a redirect once
+   and retries only from that signed URL, resumes a direct transfer from the last byte received,
+   checks the gzip header and Tardis's MD5, logs each file once in `data/raw/charged.jsonl`, stops
+   before passing `--budget-gib` (default 55), and stops on any 4xx/429 or unexpected answer. Never
+   rerun it blindly.
 2. **Download, in this order, checking the ledger total after each command.**
    - `python scripts/download.py` (BTCUSDT book + trades, 1-10 Nov).
    - `python scripts/download.py --types book_snapshot_25 --days 2026-11-03` (verification).

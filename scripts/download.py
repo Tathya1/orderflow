@@ -11,30 +11,37 @@ the storage links, and never written to a file).
     python scripts/download.py --types book_snapshot_25 --days 2026-11-03     # verification day
     python scripts/download.py --symbols ETHUSDT        # only if the budget allows (see --budget-gib)
 
-Every link issued is recorded in data/raw/charged.jsonl with the size charged, and the script stops
-before a new link could take the total past --budget-gib (default 55 of the trial's 60 GB).
+Every file is recorded once in data/raw/charged.jsonl with its full size, and the script stops
+before a new file could take the total past --budget-gib (default 55 of the trial's 60 GB).
 
-Tardis's rules for these files (docs.tardis.dev/downloadable-csv-files/api and /api/rate-limits),
-which this script is built around:
-- A datasets.tardis.dev request answers with a 302 redirect to a signed Wasabi storage URL. "A
-  redirect to storage is valid for two hours and counts the whole file toward data transfer limits":
-  the full file is charged when the link is issued, even if only 1 byte is read.
+Tardis's rules for these files (docs.tardis.dev/downloadable-csv-files/api and /api/rate-limits, and
+its official client tardis-dev 5.1.3, tardis_dev/_http.py), which this script is built around:
+- datasets.tardis.dev answers in one of two ways, and the docs don't say which account gets which.
+  The official client's comment: "A low-cost account gets a storage redirect that stays valid for two
+  hours, and every redirect counts the whole dataset toward its transfer limit." Keyless requests got
+  the redirect; the trial key got the file directly (HTTP 200, 2026-12-14).
+  - redirect: a 302 to a signed storage URL. The whole file is charged when the link is issued, even
+    if only 1 byte is read; further parts come from that URL at no extra cost.
+  - direct: the file itself, 206 for a Range request (200 if the range is ignored), with an x-md5
+    header. Transfer limits count "compressed data sent"; the official client resumes and splits
+    large files with Range requests to datasets.tardis.dev itself.
 - "HEAD requests return HTTP 404", so file sizes cannot be checked for free.
-- Fetching more of a file through an already-issued redirect URL is allowed ("request further parts
-  from the redirect URL") and costs nothing extra, because it was already charged.
-- Over the limit, requests get HTTP 429 "This account has reached its data transfer limit" with a
-  retry-after. Keyless requests are most likely counted per IP address (the docs don't say). The
-  free limit was hit at about 20 GB on 2026-12-14 (reset about 2027-01-13).
+- Over the limit, requests get HTTP 429 "This account has reached its data transfer limit".
 
-So: each file's link is requested exactly once per run, and every retry or resume goes to that
-signed URL, never back to datasets.tardis.dev; files are never sized before downloading (sizing costs
-as much as downloading); every charge is logged and a budget stops the run; and an HTTP 429 stops
-the run instead of being treated as a missing file. On 2026-12-14 a probe that sized every file
-charged 66 files (18 GiB) of the keyless allowance and saved nothing: never repeat that.
+So: files are never sized before downloading; every request asks for a range; a redirect is
+followed once and every retry goes to that signed URL; a direct transfer resumes from the last byte
+received; the file must start like gzip and match Tardis's MD5; and anything unexpected (4xx, 429,
+a redirect mid-file, a mismatched range) stops the run instead of moving to the next file.
+History: on 2026-12-14 a keyless probe that sized every file charged 66 files (18 GiB) and saved
+nothing; later that day the first keyed request was answered directly (200), which the previous
+version did not expect, so it stopped after reading the headers.
 """
 import argparse
+import hashlib
+import http.client
 import json
 import os
+import ssl
 import sys
 import time
 import urllib.error
@@ -80,61 +87,98 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _no_redirect = urllib.request.build_opener(_NoRedirect)
 
 
-def resolve(u: str) -> str | None:
-    """The signed storage URL for u (valid 2 h). Charges the whole file against the quota: call it
-    once per file."""
-    try:
-        with _no_redirect.open(urllib.request.Request(u, headers=tardis_headers()), timeout=60) as r:
-            status = r.status
-    except urllib.error.HTTPError as e:
-        if e.code in (301, 302, 303, 307, 308) and e.headers.get("Location"):
-            return e.headers["Location"]
-        _raise_for(e, u)
-        # 401/403 (key), 404 (no such file) or anything else: stop rather than try the next file.
-        raise SystemExit(f"HTTP {e.code} from Tardis for {u}: unexpected, stopping (nothing retried).")
-    raise SystemExit(f"expected a redirect from {u}, got HTTP {status}: unexpected, stopping.")
+def _open(u: str, start: int, to_tardis: bool):
+    """One GET for bytes start.. of u, never following a redirect. The key goes only to Tardis."""
+    h = {**(tardis_headers() if to_tardis else UA), "Range": f"bytes={start}-", "Accept-Encoding": "gzip"}
+    return _no_redirect.open(urllib.request.Request(u, headers=h), timeout=120)
 
 
-def fetch(u: str, dest: Path, ledger: Path) -> int | None:
-    """Downloads u to dest. The link is requested once; retries resume from the signed URL with a
-    Range request, and the result is checked against the Content-Range total. The charge (the whole
-    file, as soon as the link is issued) is written to the ledger on the first response."""
-    signed = resolve(u)
-    if signed is None:
-        return None
-    charged = False
+class _ShortRead(Exception):
+    pass
+
+
+def _charge(ledger: Path, u: str, nbytes: int, path: str):
+    with open(ledger, "a") as lf:
+        lf.write(json.dumps({"url": u, "bytes": nbytes, "path": path, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}) + "\n")
+
+
+def fetch(u: str, dest: Path, ledger: Path) -> int:
+    """Downloads u to dest. Tardis answers in one of two ways (its official client, tardis-dev 5.1.3,
+    handles both the same way):
+    - direct: datasets.tardis.dev sends the file itself (206 for our Range request, or 200 if it ignores
+      the range), with an x-md5 header. Transfer counts the compressed data sent; an interrupted
+      transfer resumes with a Range request to datasets.tardis.dev for the remaining bytes only.
+    - redirect: a 302 to a signed storage URL, valid 2 h, which charges the whole file at once; every
+      retry goes to that signed URL, never back to Tardis.
+    The file is charged once in the ledger (its full size, on the first response). Anything else (a
+    redirect mid-file, a mismatched range, not gzip, a wrong MD5, 4xx) stops the run."""
     tmp = dest.with_suffix(dest.suffix + ".part")
-    tmp.unlink(missing_ok=True)  # a .part from an earlier run belongs to an expired link
-    for attempt in range(6):
+    tmp.unlink(missing_ok=True)  # never append to bytes from an earlier run
+    src, to_tardis, path, total, md5, charged = u, True, None, None, None, False
+    attempt = 0
+    while attempt < 6:
         have = tmp.stat().st_size if tmp.exists() else 0
         try:
-            req = urllib.request.Request(signed, headers={"Range": f"bytes={have}-"})
-            with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "ab") as f:
-                cr = r.headers.get("Content-Range")  # "bytes <have>-<last>/<total>"
-                if r.status != 206 or not cr:
-                    raise IOError(f"expected a ranged response, got HTTP {r.status}")
-                total = int(cr.rsplit("/", 1)[1])
+            with _open(src, have, to_tardis) as r:
+                cr = r.headers.get("Content-Range")
+                if r.status == 206 and cr and cr.startswith(f"bytes {have}-"):
+                    size = int(cr.rsplit("/", 1)[1])
+                elif r.status == 200 and have == 0 and r.headers.get("Content-Length"):
+                    size = int(r.headers["Content-Length"])  # range ignored: the whole file
+                else:
+                    raise SystemExit(f"unexpected answer for {u} at byte {have}: HTTP {r.status}, Content-Range {cr!r}; "
+                                     f"stopping ({tmp} kept)")
+                # urllib never decompresses, so "gzip" here still means the raw .csv.gz bytes (checked below)
+                if r.headers.get("Content-Encoding") not in (None, "", "identity", "gzip"):
+                    raise SystemExit(f"unexpected Content-Encoding {r.headers['Content-Encoding']!r} for {u}; stopping")
+                if total is not None and size != total:
+                    raise SystemExit(f"{u} changed size during the download ({total} -> {size}); stopping")
+                total = size
+                path = path or "direct"
+                md5 = md5 or r.headers.get("x-md5") or r.headers.get("x-amz-meta-md5")
                 if not charged:
-                    with open(ledger, "a") as lf:
-                        lf.write(json.dumps({"url": u, "bytes": total, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}) + "\n")
+                    _charge(ledger, u, total, path)
                     charged = True
-                while chunk := r.read(1 << 20):
-                    f.write(chunk)
-            if tmp.stat().st_size != total:
-                raise IOError(f"size {tmp.stat().st_size} != {total}")
+                with open(tmp, "ab") as f:
+                    first = have == 0
+                    while chunk := r.read(1 << 20):
+                        if first:
+                            if chunk[:2] != b"\x1f\x8b":
+                                raise SystemExit(f"{u} did not start with a gzip header; stopping")
+                            first = False
+                        f.write(chunk)
+            got = tmp.stat().st_size
+            if got != total:
+                raise _ShortRead(f"got {got} of {total} bytes")
+            if md5 and len(md5.strip('"')) == 32:
+                h = hashlib.md5()
+                with open(tmp, "rb") as f:
+                    while block := f.read(1 << 20):
+                        h.update(block)
+                actual = h.hexdigest()
+                if actual != md5.strip('"').lower():
+                    raise SystemExit(f"MD5 mismatch for {u} ({actual} != {md5}); stopping ({tmp} kept)")
             tmp.rename(dest)
             return total
         except urllib.error.HTTPError as e:
-            if e.code == 416 and have:  # already complete
+            loc = e.headers.get("Location") if e.headers else None
+            if e.code in (301, 302, 303, 307, 308) and loc and src == u and path is None:
+                src, to_tardis, path = loc, False, "redirect"  # whole file charged now; use only this URL
+                continue
+            if e.code == 416 and have and have == total:
                 tmp.rename(dest)
                 return have
-            raise SystemExit(f"HTTP {e.code} from the signed URL for {u} (expired after 2 h?). Not requesting a new link "
-                             f"automatically, as that charges the whole file again; {tmp} is kept.")
-        except (urllib.error.URLError, IOError, TimeoutError) as e:
+            if to_tardis:
+                _raise_for(e, u)  # 429: quota message
+            where = "Tardis" if to_tardis else "the signed storage URL (expired after 2 h?)"
+            raise SystemExit(f"HTTP {e.code} from {where} for {u} at byte {have}: stopping, nothing retried ({tmp} kept)")
+        except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError, ssl.SSLError, _ShortRead) as e:
+            attempt += 1
             wait = 10 * 2**attempt
-            print(f"  retry {attempt + 1} after {wait}s from the same signed URL: {e}")
+            print(f"  transfer broke at {tmp.stat().st_size if tmp.exists() else 0} bytes ({e}); retry {attempt} in {wait}s, "
+                  f"resuming from that byte via the {'Tardis URL' if to_tardis else 'same signed URL'}", flush=True)
             time.sleep(wait)
-    raise SystemExit(f"failed to download {u}; {tmp} is kept")
+    raise SystemExit(f"failed to download {u} after 6 retries; {tmp} kept")
 
 
 def charged_so_far(ledger: Path) -> tuple[int, int]:
