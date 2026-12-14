@@ -53,7 +53,7 @@ you change goes in its change log with the reason, before you look at results it
    binance.com, and record the value and the date you read it in the README. Then
    `python scripts/make_figures.py --split dev --symbol BTCUSDT --taker-fee-bp <fee>`.
 7. **Write up dev results** in the README: the direction table, the returns table, the null checks,
-   the cost/latency table and both figures, each labelled as dev (2024, walk-forward). Plain words on
+   the cost/latency table and both figures, each labelled as dev (1-7 Nov 2026, walk-forward). Plain words on
    what it shows and what it does not. Commit.
 8. **Ask Tathya** whether the method is frozen. Only with his yes:
    `python scripts/run_eval.py holdout --symbol BTCUSDT --i-froze-the-method` (and ETHUSDT), commit the
