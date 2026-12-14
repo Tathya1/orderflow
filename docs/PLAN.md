@@ -157,3 +157,13 @@ Features computed on the C++ side are checked against a Python implementation on
   - Consequences, stated now: 10 consecutive days are one market regime rather than two years, and
     with 4 dev and 3 hold-out test days the day-level intervals will be wide. Results will be
     reported as evidence from these 10 days, not as a general law.
+- **2026-12-15: ridge penalty grid extended to 1e5, 1e6, 1e7 (a dev decision, before the hold-out).**
+  - Why: on the dev alpha days (1-3 Nov), the inner walk-forward IC rose with every step of the grid
+    up to its top, 1e4, for all three horizons on both symbols, and each tenfold step added about ten
+    times as much as the one before (BTCUSDT 1 s: +3.1e-6 at 1e2, +3.1e-5 at 1e3, +3.3e-4 at 1e4).
+    That pattern means the best penalty lies above the grid. The gains are small: at most 3.3e-4 over
+    the whole grid, against a fold-to-fold spread of 0.0009-0.030
+    (`results/dev/ridge_grid_before.txt`, from `scripts/ridge_grid.py`).
+  - Change: the grid becomes {0.1, 1, 10, 100, 1000, 1e4, 1e5, 1e6, 1e7}. The rule is unchanged:
+    highest mean inner IC on the first 3 dev days (all 7 for the hold-out). Dev is rerun for both
+    symbols and the README tables are regenerated. Logged before computing the IC at the new values.

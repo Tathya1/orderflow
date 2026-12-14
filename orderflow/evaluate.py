@@ -159,7 +159,10 @@ def _shuffle_within(groups: np.ndarray, y: np.ndarray, rng) -> np.ndarray:
     return out
 
 
-def choose_ridge_alpha(df: pd.DataFrame, train_days: list[str], spec: Spec, grid=(0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0)) -> float:
+RIDGE_GRID = (0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0, 1e5, 1e6, 1e7)  # extended 2026-12-15, PLAN.md change log
+
+
+def choose_ridge_alpha(df: pd.DataFrame, train_days: list[str], spec: Spec, grid=RIDGE_GRID) -> float:
     """Ridge penalty chosen by walk-forward inside the training days only (mean IC over folds)."""
     inner = walk_folds(train_days, max(1, len(train_days) // 2))
     best, best_ic = grid[0], -np.inf
