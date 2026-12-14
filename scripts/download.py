@@ -5,14 +5,24 @@
     python scripts/download.py                         # book + trades for every planned day
     python scripts/download.py --types book_snapshot_25 --months 2024-03 2025-03   # for verification
 
-Quota: the free tier has a monthly data-transfer limit (about 20 GB per month, measured 2026-12-14),
-and Tardis charges a file's full size against it whenever it hands out the file's download link,
-even if only one byte is then read. So every request counts. The probe therefore sizes one day per
-symbol and type and extrapolates (PLAN.md: "download one day first and measure it"), the download
-does not size files first, and an HTTP 429 stops the run instead of being treated as a missing file.
+Tardis's rules for these files (docs.tardis.dev/downloadable-csv-files/api and /api/rate-limits),
+which this script is built around:
+- A datasets.tardis.dev request answers with a 302 redirect to a signed Wasabi storage URL. "A
+  redirect to storage is valid for two hours and counts the whole file toward data transfer limits":
+  the full file is charged when the link is issued, even if only 1 byte is read.
+- "HEAD requests return HTTP 404", so file sizes cannot be checked for free.
+- Fetching more of a file through an already-issued redirect URL is allowed ("request further parts
+  from the redirect URL") and costs nothing extra, because it was already charged.
+- Over the limit, requests get HTTP 429 "This account has reached its data transfer limit" with a
+  retry-after. Keyless requests are most likely counted per IP address (the docs don't say). The
+  free limit was hit at about 20 GB on 2026-12-14 (reset about 2027-01-13).
 
-Files already present are skipped without a request (a file only gets its final name after its
-size has been checked), so an interrupted run can be restarted.
+So: each file's link is requested exactly once per run, and every retry or resume goes to that
+signed URL, never back to datasets.tardis.dev; the download does not size files first; the probe
+sizes one day per symbol and type and extrapolates (PLAN.md: "download one day first and measure
+it"); and an HTTP 429 stops the run instead of being treated as a missing file. Never size every
+file: on 2026-12-14 a probe that did so charged 66 files (18 GiB), used up the month and saved
+nothing.
 """
 import argparse
 import json
@@ -45,42 +55,72 @@ def _raise_for(e: urllib.error.HTTPError, u: str):
     return None
 
 
-def size_of(u: str) -> int | None:
-    """Total size of one file. Tardis answers HEAD with 404 (GET redirects to storage), so ask for
-    one byte and read the total from Content-Range. Counts the whole file against the quota."""
-    req = urllib.request.Request(u, headers={**UA, "Range": "bytes=0-0"})
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # surface the 302 so its Location (the signed URL) can be kept and reused
+
+
+_no_redirect = urllib.request.build_opener(_NoRedirect)
+
+
+def resolve(u: str) -> str | None:
+    """The signed storage URL for u (valid 2 h). Charges the whole file against the quota: call it
+    once per file."""
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            cr = r.headers.get("Content-Range")  # "bytes 0-0/<total>"
-            return int(cr.rsplit("/", 1)[1]) if cr and "/" in cr else int(r.headers.get("Content-Length") or 0)
+        with _no_redirect.open(urllib.request.Request(u, headers=UA), timeout=60) as r:
+            raise IOError(f"expected a redirect from {u}, got HTTP {r.status}")
     except urllib.error.HTTPError as e:
+        if e.code in (301, 302, 303, 307, 308) and e.headers.get("Location"):
+            return e.headers["Location"]
         _raise_for(e, u)
         print(f"  {e.code} for {u}")
         return None
 
 
+def size_of(u: str) -> int | None:
+    """Total size of one file, from a 1-byte range read of its signed URL. Charges the whole file."""
+    signed = resolve(u)
+    if signed is None:
+        return None
+    with urllib.request.urlopen(urllib.request.Request(signed, headers={"Range": "bytes=0-0"}), timeout=60) as r:
+        cr = r.headers.get("Content-Range")  # "bytes 0-0/<total>"
+        return int(cr.rsplit("/", 1)[1]) if cr and "/" in cr else int(r.headers.get("Content-Length") or 0)
+
+
 def fetch(u: str, dest: Path) -> int | None:
-    """Downloads u to dest, checking the byte count against the response's Content-Length."""
+    """Downloads u to dest. The link is requested once; retries resume from the signed URL with a
+    Range request, and the result is checked against the Content-Range total."""
+    signed = resolve(u)
+    if signed is None:
+        return None
     tmp = dest.with_suffix(dest.suffix + ".part")
-    for attempt in range(5):
+    tmp.unlink(missing_ok=True)  # a .part from an earlier run belongs to an expired link
+    for attempt in range(6):
+        have = tmp.stat().st_size if tmp.exists() else 0
         try:
-            with urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=120) as r, open(tmp, "wb") as f:
-                expected = int(r.headers.get("Content-Length") or 0)
+            req = urllib.request.Request(signed, headers={"Range": f"bytes={have}-"})
+            with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "ab") as f:
+                cr = r.headers.get("Content-Range")  # "bytes <have>-<last>/<total>"
+                if r.status != 206 or not cr:
+                    raise IOError(f"expected a ranged response, got HTTP {r.status}")
+                total = int(cr.rsplit("/", 1)[1])
                 while chunk := r.read(1 << 20):
                     f.write(chunk)
-            if expected and tmp.stat().st_size != expected:
-                raise IOError(f"size {tmp.stat().st_size} != {expected}")
+            if tmp.stat().st_size != total:
+                raise IOError(f"size {tmp.stat().st_size} != {total}")
             tmp.rename(dest)
-            return dest.stat().st_size
+            return total
         except urllib.error.HTTPError as e:
-            _raise_for(e, u)
-            print(f"  {e.code} for {u}: skipped")
-            return None
+            if e.code == 416 and have:  # already complete
+                tmp.rename(dest)
+                return have
+            raise SystemExit(f"HTTP {e.code} from the signed URL for {u} (expired after 2 h?). Not requesting a new link "
+                             f"automatically, as that charges the whole file again; {tmp} is kept.")
         except (urllib.error.URLError, IOError, TimeoutError) as e:
             wait = 10 * 2**attempt
-            print(f"  retry {attempt + 1} after {wait}s: {e}")
+            print(f"  retry {attempt + 1} after {wait}s from the same signed URL: {e}")
             time.sleep(wait)
-    raise SystemExit(f"failed to download {u}")
+    raise SystemExit(f"failed to download {u}; {tmp} is kept")
 
 
 def main():

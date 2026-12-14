@@ -22,13 +22,26 @@ you change goes in its change log with the reason, before you look at results it
 1. **Size gate.** `python scripts/download.py --probe`. Check free disk (`df -h`). If everything does
    not fit, apply PLAN.md's rule (drop ETHUSDT first, then the oldest months), write the decision in
    the change log and commit it, before downloading.
-   **Quota (found 2026-12-14):** the free tier has a monthly transfer limit (about 20 GB; Tardis
-   answers HTTP 429 "This account has reached its data transfer limit" with a ~30-day retry-after),
-   and every request for a file's link is charged the file's full size, even a 1-byte size check.
-   The first probe sized all 66 files it could (18.0 GiB) and used up the month this way, before any
-   data was downloaded. The probe now samples one day per symbol and type. The full plan is about
-   30 GiB, BTCUSDT alone about 14 GiB, so it cannot be fetched in one month on the free tier.
-2. **Download.** `python scripts/download.py` (resumable; rerun if interrupted). Also
+   **Quota: read before any request.** Tardis's rules (docs.tardis.dev/downloadable-csv-files/api
+   and /api/rate-limits):
+   - A datasets.tardis.dev request answers with a 302 redirect to a signed Wasabi storage URL. "A
+     redirect to storage is valid for two hours and counts the whole file toward data transfer
+     limits": the full file is charged when the link is issued, even if you read 1 byte.
+   - "HEAD requests return HTTP 404", so file sizes can't be checked for free.
+   - Fetching more of a file through an already-issued redirect URL is allowed ("request further
+     parts from the redirect URL") and costs nothing extra, because it was already charged.
+   - Over the limit, requests get HTTP 429 "This account has reached its data transfer limit" with
+     a retry-after. Keyless requests are most likely counted per IP address; the docs don't say.
+
+   What happened (2026-12-14): a probe that sized every file issued 66 links (18 GiB charged), saved
+   none of the URLs, and used up the free month (limit hit at about 20 GB; reset about 2027-01-13)
+   before any data was downloaded. Only one file (BTCUSDT trades 2024-01-01) was later recovered from
+   a signed URL that happened to be saved. So: `--probe` now sizes one day per symbol and type;
+   `download.py` requests each file's link once and retries/resumes only from that signed URL; a 429
+   stops the run. Never size every file, and never re-run a download blindly: each new link is a new
+   full charge. The full plan is about 30 GiB (BTCUSDT alone about 14 GiB), more than one free month.
+
+2. **Download.** `python scripts/download.py` (finished files are skipped without a request; a rerun re-charges any unfinished file, so check the quota first). Also
    `python scripts/download.py --types book_snapshot_25 --months 2024-03 2025-03` for verification.
 3. **Engine checks.**
    `python scripts/engine_checks.py --symbol BTCUSDT --days 2024-03-01 2025-03-01` (and ETHUSDT).
