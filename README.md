@@ -4,9 +4,9 @@
 trade on it?** Measured out of sample on Binance's BTC and ETH perpetual futures, with a C++20
 order-book engine rebuilding the full book from tick data.
 
-> Status: **development results (1-7 Nov 2026) are in; the hold-out (8-10 Nov) has not been run.** The
-> method was fixed in [docs/PLAN.md](docs/PLAN.md) before any real data was downloaded (see that
-> file's commit date and change log).
+> Status: **done.** Development results (1-7 Nov 2026) and the one-time hold-out (8-10 Nov, tag
+> `holdout-run`) are below. The method was fixed in [docs/PLAN.md](docs/PLAN.md) before any real data
+> was downloaded (see that file's commit date and change log).
 
 This is research, not a trading bot: no money is traded, and market making (passive orders) is out
 of scope because it needs a queue-position model this project does not have.
@@ -51,7 +51,7 @@ of scope because it needs a queue-position model this project does not have.
 All numbers below are **dev results**: walk-forward on 1-7 Nov 2026 (train on days 1..k, test on day
 k+1, so the test days are 4, 5, 6 and 7 Nov), means over the 4 test days with a 95% bootstrap
 interval over days. Four days is few, so the intervals are wide, and ten consecutive days are one
-market regime. The hold-out (8-10 Nov) has not been run yet. Full tables for every feature, horizon
+market regime. The hold-out (8-10 Nov) is in the next section. Full tables for every feature, horizon
 and model are in [results/dev/BTCUSDT.md](results/dev/BTCUSDT.md) and
 [results/dev/ETHUSDT.md](results/dev/ETHUSDT.md).
 
@@ -190,13 +190,117 @@ reference line in the figure. Nothing above is computed from it: the results are
   0.202 at 500 ms (BTCUSDT; ETHUSDT 0.319 to 0.177). The captured move falls faster: at 500 ms it is
   a third of the no-delay value (0.12 vs 0.37 bp). Longer horizons decay more slowly.
 
-### What this does not show
+## Results: hold-out (8-10 November 2026)
+
+Run **once**, after the method was frozen, from commit `22d9337` (tagged `holdout-run`). Every model,
+ridge penalty and trading threshold was fit on all seven dev days (1-7 Nov) and scored on 8, 9 and
+10 Nov. 8 Nov is a Sunday. Means are over the 3 hold-out days with a 95% bootstrap interval over days,
+so the intervals are wide. Full tables: [results/holdout/BTCUSDT.md](results/holdout/BTCUSDT.md),
+[results/holdout/ETHUSDT.md](results/holdout/ETHUSDT.md).
+
+**How it compares with dev.** The signal replicates almost exactly. The next-move AUC is 0.702 on
+BTCUSDT and 0.697 on ETHUSDT, against 0.701 and 0.697 in dev. The ICs at 1, 5 and 30 s are within 0.02
+of dev, and the decay with latency has the same shape. The conclusion on costs also holds: the best
+breakeven fee is 0.37 bp per side (BTCUSDT, 30 s, no delay), still about 14 times below the 5 bp
+taker fee and about 4 times below the lowest USDT taker rate (1.53 bp). One thing did not replicate:
+for ETHUSDT at 30 s, the rule lost money before any fee (-0.09 bp per trade with no delay), although
+the 30 s IC stayed positive (0.101) and the top-10% hit rate above one half (0.59). Its interval over
+the three days runs from -1.03 to +0.62 bp. So at 30 s the ETHUSDT rule is not reliably positive even
+before costs; at 1 and 5 s it is.
+
+| metric | BTCUSDT dev | BTCUSDT hold-out | ETHUSDT dev | ETHUSDT hold-out |
+|---|---|---|---|---|
+| next-move AUC (linear) | 0.701 [0.685, 0.713] | 0.702 [0.697, 0.712] | 0.697 [0.678, 0.713] | 0.697 [0.694, 0.701] |
+| IC 1 s (linear) | 0.319 [0.257, 0.361] | 0.320 [0.245, 0.361] | 0.319 [0.290, 0.343] | 0.303 [0.250, 0.346] |
+| IC 5 s (linear) | 0.266 [0.239, 0.313] | 0.266 [0.241, 0.287] | 0.238 [0.197, 0.315] | 0.232 [0.199, 0.290] |
+| IC 30 s (linear) | 0.136 [0.083, 0.239] | 0.140 [0.090, 0.220] | 0.097 [0.067, 0.153] | 0.101 [0.054, 0.167] |
+| breakeven fee 1 s, no delay (bp) | 0.18 [0.12, 0.22] | 0.21 [0.17, 0.24] | 0.21 [0.15, 0.25] | 0.22 [0.16, 0.27] |
+| breakeven fee 5 s, no delay (bp) | 0.29 [0.22, 0.34] | 0.31 [0.26, 0.36] | 0.31 [0.26, 0.34] | 0.26 [0.11, 0.36] |
+| breakeven fee 30 s, no delay (bp) | 0.34 [0.25, 0.42] | 0.37 [0.26, 0.46] | 0.34 [0.24, 0.44] | -0.09 [-0.59, 0.28] |
+| IC 1 s at 500 ms delay | 0.202 [0.191, 0.211] | 0.204 [0.177, 0.221] | 0.177 [0.155, 0.211] | 0.165 [0.161, 0.170] |
+
+Null checks on the hold-out days:
+
+| check | expected | BTCUSDT | ETHUSDT |
+|---|---|---|---|
+| shuffled labels, AUC (next move) | 0.5 | 0.5003 | 0.5012 |
+| shuffled labels, IC (5 s) | 0 | -0.0007 | 0.0006 |
+| leak canary, IC (5 s) | near 1 | 0.886 | 0.922 |
+| leak canary, AUC (next move) | near 1 | 1.000 | 1.000 |
+
+### Direction of the next mid-price move (hold-out)
+
+| features | BTCUSDT AUC [95% CI] | ETHUSDT AUC [95% CI] |
+|---|---|---|
+| qi1 | 0.702 [0.696, 0.711] | 0.697 [0.694, 0.701] |
+| qi5 | 0.700 [0.694, 0.710] | 0.694 [0.690, 0.697] |
+| qi10 | 0.699 [0.692, 0.710] | 0.690 [0.685, 0.693] |
+| ofi_1s | 0.600 [0.565, 0.618] | 0.596 [0.576, 0.610] |
+| ofi_5s | 0.602 [0.591, 0.612] | 0.581 [0.563, 0.603] |
+| tfi_1s | 0.576 [0.560, 0.585] | 0.557 [0.552, 0.562] |
+| tfi_5s | 0.574 [0.560, 0.585] | 0.544 [0.528, 0.568] |
+| micro_dev | 0.702 [0.696, 0.711] | 0.697 [0.694, 0.701] |
+| spread | 0.500 [0.500, 0.500] | 0.500 [0.500, 0.500] |
+| ret_5s | 0.575 [0.567, 0.587] | 0.548 [0.536, 0.560] |
+| vol_30s | 0.517 [0.497, 0.538] | 0.509 [0.504, 0.515] |
+| all (linear) | 0.702 [0.697, 0.712] | 0.697 [0.694, 0.701] |
+| all (lgbm) | 0.705 [0.699, 0.713] | 0.698 [0.696, 0.701] |
+
+By hold-out day the linear model's AUC is 0.697, 0.698 and 0.712 on BTCUSDT (8, 9 and 10 Nov) and
+0.694, 0.696 and 0.701 on ETHUSDT.
+
+### Returns over 1, 5 and 30 seconds (hold-out)
+
+| horizon | model | BTCUSDT IC [95% CI] | BTCUSDT R² vs 0 | BTCUSDT hit (top 10%) | ETHUSDT IC [95% CI] | ETHUSDT R² vs 0 | ETHUSDT hit (top 10%) |
+|---|---|---|---|---|---|---|---|
+| 1 s | qi1 | 0.320 [0.244, 0.362] |  |  | 0.305 [0.251, 0.349] |  |  |
+| 1 s | all (linear) | 0.320 [0.245, 0.361] | 0.036 | 0.89 | 0.303 [0.250, 0.346] | 0.032 | 0.85 |
+| 1 s | all (lgbm) | 0.327 [0.258, 0.366] | 0.061 | 0.82 | 0.311 [0.265, 0.351] | 0.043 | 0.79 |
+| 5 s | qi1 | 0.266 [0.241, 0.288] |  |  | 0.229 [0.196, 0.289] |  |  |
+| 5 s | all (linear) | 0.266 [0.241, 0.287] | 0.023 | 0.78 | 0.232 [0.199, 0.290] | 0.013 | 0.74 |
+| 5 s | all (lgbm) | 0.265 [0.239, 0.291] | 0.026 | 0.72 | 0.230 [0.196, 0.291] | 0.014 | 0.70 |
+| 30 s | qi1 | 0.142 [0.092, 0.224] |  |  | 0.103 [0.054, 0.170] |  |  |
+| 30 s | all (linear) | 0.140 [0.090, 0.220] | 0.009 | 0.63 | 0.101 [0.054, 0.167] | 0.001 | 0.59 |
+| 30 s | all (lgbm) | 0.140 [0.086, 0.223] | 0.003 | 0.61 | 0.098 [0.051, 0.167] | -0.002 | 0.57 |
+
+The 1 s IC is again just above 0.3, for the reason explained in the dev section. Unlike in dev, the
+BTCUSDT 1 s linear R² is positive here (0.036).
+
+### Costs and latency (hold-out)
+
+| horizon | latency | BTCUSDT IC | BTCUSDT gross move (bp) [95% CI] | BTCUSDT breakeven fee/side (bp) [95% CI] | ETHUSDT IC | ETHUSDT gross move (bp) [95% CI] | ETHUSDT breakeven fee/side (bp) [95% CI] |
+|---|---|---|---|---|---|---|---|
+| 1 s | 0 ms | 0.320 | 0.44 [0.39, 0.49] | 0.21 [0.17, 0.24] | 0.303 | 0.53 [0.45, 0.58] | 0.22 [0.16, 0.27] |
+| 1 s | 10 ms | 0.315 | 0.42 [0.37, 0.47] | 0.20 [0.16, 0.23] | 0.297 | 0.49 [0.42, 0.55] | 0.20 [0.14, 0.25] |
+| 1 s | 50 ms | 0.298 | 0.36 [0.32, 0.40] | 0.17 [0.13, 0.19] | 0.274 | 0.39 [0.32, 0.45] | 0.15 [0.09, 0.20] |
+| 1 s | 100 ms | 0.280 | 0.31 [0.28, 0.35] | 0.14 [0.11, 0.17] | 0.252 | 0.32 [0.27, 0.38] | 0.12 [0.06, 0.17] |
+| 1 s | 500 ms | 0.204 | 0.17 [0.15, 0.18] | 0.07 [0.05, 0.08] | 0.165 | 0.15 [0.14, 0.17] | 0.03 [-0.00, 0.06] |
+| 5 s | 0 ms | 0.266 | 0.66 [0.57, 0.73] | 0.31 [0.26, 0.36] | 0.232 | 0.61 [0.34, 0.77] | 0.26 [0.11, 0.36] |
+| 5 s | 10 ms | 0.264 | 0.63 [0.55, 0.71] | 0.30 [0.25, 0.35] | 0.229 | 0.58 [0.31, 0.74] | 0.25 [0.09, 0.35] |
+| 5 s | 50 ms | 0.256 | 0.56 [0.49, 0.63] | 0.27 [0.22, 0.31] | 0.219 | 0.49 [0.23, 0.65] | 0.20 [0.06, 0.30] |
+| 5 s | 100 ms | 0.248 | 0.51 [0.44, 0.57] | 0.24 [0.20, 0.28] | 0.209 | 0.42 [0.18, 0.57] | 0.17 [0.03, 0.26] |
+| 5 s | 500 ms | 0.204 | 0.32 [0.31, 0.36] | 0.15 [0.13, 0.17] | 0.162 | 0.24 [0.05, 0.34] | 0.08 [-0.04, 0.13] |
+| 30 s | 0 ms | 0.140 | 0.77 [0.54, 0.95] | 0.37 [0.26, 0.46] | 0.101 | -0.09 [-1.03, 0.62] | -0.09 [-0.59, 0.28] |
+| 30 s | 10 ms | 0.139 | 0.74 [0.52, 0.94] | 0.36 [0.25, 0.45] | 0.100 | -0.12 [-1.06, 0.59] | -0.11 [-0.60, 0.27] |
+| 30 s | 50 ms | 0.136 | 0.68 [0.45, 0.90] | 0.33 [0.21, 0.43] | 0.096 | -0.22 [-1.16, 0.50] | -0.16 [-0.65, 0.22] |
+| 30 s | 100 ms | 0.133 | 0.63 [0.39, 0.86] | 0.30 [0.19, 0.41] | 0.092 | -0.30 [-1.24, 0.42] | -0.20 [-0.69, 0.19] |
+| 30 s | 500 ms | 0.116 | 0.45 [0.20, 0.73] | 0.21 [0.09, 0.34] | 0.073 | -0.52 [-1.42, 0.16] | -0.30 [-0.78, 0.06] |
+
+Two things differ from dev. First, the mean spread paid per trade is about twice its dev value
+(0.029 bp vs 0.015 bp for BTCUSDT, 0.091 bp vs 0.046 bp for ETHUSDT), although the spread is one tick
+on 99.9% of hold-out samples, as in dev. The rule's top-5% predictions probably fall more often on
+the rare wide-spread moments. This was not examined further, so as not to cut the hold-out again.
+Either way it is small next to the gross moves. Second, the ridge penalties chosen on all seven dev
+days include both ends of the grid for ETHUSDT (0.1 at 5 s, 1e7 at 30 s). That means the inner IC is
+nearly flat in the penalty, as the dev grid search already suggested.
+
+## What this does not show
 
 - It does not show that passive (maker) orders could profit from the signal: that needs a model of
   queue position and fills, which is out of scope.
-- Seven development days in one ten-day window (including two weekend days, 1 and 7 Nov); the intervals are over 4 test days. The hold-out
-  (8-10 Nov; 8 Nov is a Sunday) will be run once, with the method frozen, and reported here whatever it
-  shows.
+- Ten consecutive days are one market regime, not a general law. The intervals are over 4 dev test
+  days and 3 hold-out days, and both windows include weekend days (1 and 7 Nov in dev, 8 Nov in the
+  hold-out).
 - "Latency" is the delay between a sample and the mid used as entry price, on Tardis's arrival
   clock; real order-entry latency and queueing at the exchange are not modelled.
 
