@@ -22,6 +22,12 @@ you change goes in its change log with the reason, before you look at results it
 1. **Size gate.** `python scripts/download.py --probe`. Check free disk (`df -h`). If everything does
    not fit, apply PLAN.md's rule (drop ETHUSDT first, then the oldest months), write the decision in
    the change log and commit it, before downloading.
+   **Quota (found 2026-12-14):** the free tier has a monthly transfer limit (about 20 GB; Tardis
+   answers HTTP 429 "This account has reached its data transfer limit" with a ~30-day retry-after),
+   and every request for a file's link is charged the file's full size, even a 1-byte size check.
+   The first probe sized all 66 files it could (18.0 GiB) and used up the month this way, before any
+   data was downloaded. The probe now samples one day per symbol and type. The full plan is about
+   30 GiB, BTCUSDT alone about 14 GiB, so it cannot be fetched in one month on the free tier.
 2. **Download.** `python scripts/download.py` (resumable; rerun if interrupted). Also
    `python scripts/download.py --types book_snapshot_25 --months 2024-03 2025-03` for verification.
 3. **Engine checks.**
