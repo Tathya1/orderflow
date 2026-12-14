@@ -172,17 +172,20 @@ Spread paid is small (0.015 bp BTCUSDT, 0.046 bp ETHUSDT per round trip).
 | 30 s | 100 ms | 0.129 | 0.57 | 0.28 [0.17, 0.35] | 0.088 | 0.57 | 0.26 [0.17, 0.34] |
 | 30 s | 500 ms | 0.111 | 0.39 | 0.19 [0.08, 0.27] | 0.069 | 0.38 | 0.17 [0.06, 0.24] |
 
-**Reference fee:** Binance USDⓈ-M futures, regular user (VIP 0): maker 0.02%, **taker 0.05% = 5 bp
-per side**, from Binance's futures fee FAQ (binance.com, page dated "Updated on 2026-05-01"), read on
-2026-12-15. The FAQ gives these as its example rates. The fee-schedule page itself did not render
-when fetched, so confirm the current figure on binance.com/en/fee/futureFee. Nothing above depends on
-it: the results are breakeven fees.
+**Reference fee:** Binance's USDⓈ-M futures fee table (binance.com/en/fee/futureFee), read by Tathya
+in his logged-in browser on 2026-12-15. USDT-margined, regular user (VIP 0): maker 0.0200%, **taker
+0.0500% = 5 bp per side** (0.0180% / 0.0450% with the 10% BNB discount). The 5 bp taker fee is the
+reference line in the figure. Nothing above is computed from it: the results are breakeven fees.
 
 ![Latency decay and breakeven fee, BTCUSDT dev](results/dev/figures/BTCUSDT_latency_costs.png)
 
 - **Breakeven vs fee:** the best breakeven is 0.34 bp per side (both symbols at 30 s, no delay), about 15
   times below the 5 bp taker fee. Even a zero-latency taker loses money on every horizon, on both
-  symbols.
+  symbols. No taker tier changes this. The lowest USDT-margined taker rate (VIP 9 with BNB, 0.0153% =
+  1.53 bp) is about 4.5 times the best breakeven. The promotional USDC/USD1-margined taker rates (as
+  low as 0.0084% = 0.84 bp at VIP 9 with BNB) apply to a different contract from the one studied, and
+  are still about 2.5 times it. Maker rates (0% at some tiers) are not evaluated: passive fills need a
+  queue-position model, which is out of scope.
 - **Latency decay:** at 1 s, IC falls from 0.319 with no delay to 0.296 at 50 ms, 0.279 at 100 ms and
   0.202 at 500 ms (BTCUSDT; ETHUSDT 0.319 to 0.177). The captured move falls faster: at 500 ms it is
   a third of the no-delay value (0.12 vs 0.37 bp). Longer horizons decay more slowly.
