@@ -99,3 +99,49 @@ can a model show a "significant" result on null data with only 3 test days (it d
 *Questions:* If the breakeven fee is 0.5 bp and the taker fee is about 4-5 bp, what does that say
 about who can use this signal? How would a market maker use queue imbalance? Why does a signal that
 cannot be traded as a taker still matter (execution timing, inventory, adverse selection)?
+
+## 7. Results: the five numbers to know
+
+All from the hold-out (8-10 Nov 2026, run once), with dev (1-7 Nov) in brackets; BTCUSDT unless
+ETHUSDT is named. Sources: `results/holdout/*.json`, `results/dev/*.json`, `results/engine.md`.
+
+1. **AUC 0.70 for the direction of the next mid-price move** (BTCUSDT 0.702, ETHUSDT 0.697; dev 0.701
+   / 0.697). Level-1 queue imbalance alone gives this: when one side's queue is much thinner, the
+   price usually moves toward it next (P(up) goes from 0.19 to 0.82 across imbalance deciles).
+2. **IC 0.32 at 1 s, 0.27 at 5 s, 0.14 at 30 s** (dev 0.32 / 0.27 / 0.14). Rank correlation between
+   prediction and realised return. It is high at 1 s because most 1 s returns are exactly zero, so
+   it mostly measures the next move's direction, and it fades with horizon as other news arrives.
+3. **Best breakeven fee 0.37 bp per side vs a 5 bp taker fee** (dev 0.34 bp). A spread-crossing rule
+   on the top 5% of predictions captures 0.4-0.8 bp per trade before costs, about 14 times too little
+   for Binance's regular taker fee and about 4 times too little for its lowest USDT taker rate
+   (1.53 bp).
+4. **Latency: 1 s IC 0.320 with no delay, 0.280 at 100 ms, 0.204 at 500 ms; the captured move falls
+   faster, from 0.45 to 0.17 bp.** The signal is about the next few hundred milliseconds of queue
+   depletion, so whoever reacts first gets most of it.
+5. **The rebuilt book matches all 2,413,701 Tardis top-25 snapshots of a day (1.000000).** The flat
+   tick ladder runs at 110 M updates/s (p50 291 ns per message) vs 14.6 M/s (p50 1.6 us) for the
+   `std::map` book.
+
+*Likely follow-ups (with short answers):*
+- *An IC above 0.3 sounds too good. How do you know it isn't a leak?* An independent Python rebuild
+  matches every C++ column on real slices. The labels match a timestamp lookup. Shuffled labels give
+  0, and a planted leak is caught. `qi1` alone, with no model, gives the same IC. A 10 ms entry delay
+  barely changes it, which a look-ahead bug would not survive.
+- *Why did LightGBM not beat the linear model?* Almost all the information is in one monotone
+  feature (level-1 imbalance); depth, order flow and trade flow add nothing on top of it.
+- *What did not replicate?* ETHUSDT at 30 s: the rule lost 0.09 bp per trade before fees on the
+  hold-out, although its IC stayed positive. Over 3 days the interval (-1.03 to +0.62 bp) is too
+  wide to call it either way.
+- *Why compute statistics over days, not rows?* Rows 100 ms apart overlap and are autocorrelated;
+  millions of rows would give falsely tiny intervals. With 4 dev and 3 hold-out days the intervals
+  are honest but wide.
+- *What did you change after seeing data, and how did you guard it?* The data window (before any
+  book data was downloaded) and the ridge grid, extended on dev because the inner IC was still rising
+  at its top. Both were logged in PLAN.md before their results were computed, and the hold-out ran
+  once from a tagged commit.
+- *So is it useless?* Not for a taker strategy on its own, but it is the kind of signal used for
+  execution timing (when to cross the spread), quoting and inventory decisions. Using it as a maker
+  needs a queue-position model, which this project does not have.
+- *What is the ladder's worst case?* About 157 ms on one message, when a stray order roughly ten
+  times the price makes the array grow to 259 MiB. Fix: cap the ladder range and keep far-away
+  levels in a side map.
