@@ -33,6 +33,12 @@ def fake(monkeypatch):
                 self.end_headers()
                 self.wfile.write(b)
                 return
+            if self.path.startswith("/denied"):
+                seen["link"] += 1
+                self.send_response(401)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if self.path.startswith("/link"):
                 seen["link"] += 1
                 seen["auth_on_link"].append(self.headers.get("Authorization"))
@@ -97,3 +103,10 @@ def test_refuses_trial_days_without_a_key(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["download.py", "--out", str(tmp_path)])
     with pytest.raises(SystemExit, match="TARDIS_API_KEY"):
         d.main()
+
+
+def test_unexpected_status_from_tardis_stops_the_run(fake, tmp_path):
+    base, seen = fake
+    with pytest.raises(SystemExit, match="HTTP 401"):
+        d.fetch(base + "/denied/a.csv.gz", tmp_path / "a.csv.gz", tmp_path / "l.jsonl")
+    assert seen["link"] == 1 and not (tmp_path / "l.jsonl").exists()

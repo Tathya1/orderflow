@@ -85,13 +85,14 @@ def resolve(u: str) -> str | None:
     once per file."""
     try:
         with _no_redirect.open(urllib.request.Request(u, headers=tardis_headers()), timeout=60) as r:
-            raise IOError(f"expected a redirect from {u}, got HTTP {r.status}")
+            status = r.status
     except urllib.error.HTTPError as e:
         if e.code in (301, 302, 303, 307, 308) and e.headers.get("Location"):
             return e.headers["Location"]
         _raise_for(e, u)
-        print(f"  {e.code} for {u}")
-        return None
+        # 401/403 (key), 404 (no such file) or anything else: stop rather than try the next file.
+        raise SystemExit(f"HTTP {e.code} from Tardis for {u}: unexpected, stopping (nothing retried).")
+    raise SystemExit(f"expected a redirect from {u}, got HTTP {status}: unexpected, stopping.")
 
 
 def fetch(u: str, dest: Path, ledger: Path) -> int | None:
@@ -151,6 +152,7 @@ def main():
     ap.add_argument("--types", nargs="+", default=TYPES)
     ap.add_argument("--out", type=Path, default=ROOT / "data" / "raw")
     ap.add_argument("--budget-gib", type=float, default=55.0, help="stop before the ledger total could pass this")
+    ap.add_argument("--stop-above-gib", type=float, default=3.0, help="stop after any single file larger than this")
     a = ap.parse_args()
     if not os.environ.get("TARDIS_API_KEY") and any(not d.endswith("-01") for d in a.days):
         raise SystemExit("set TARDIS_API_KEY (the trial's Data API key) in your shell: days other than the 1st need it")
@@ -169,7 +171,11 @@ def main():
                              f"could take it past the {a.budget_gib} GiB budget (raise --budget-gib only if you are sure)")
         dest.parent.mkdir(parents=True, exist_ok=True)
         print(f"[{i}/{len(plan)}] {dest.relative_to(a.out)} (charged so far {total / 2**30:.2f} GiB)", flush=True)
-        fetch(u, dest, ledger)
+        n = fetch(u, dest, ledger)
+        print(f"    charged {n / 2**30:.3f} GiB", flush=True)
+        if n > a.stop_above_gib * 2**30:
+            raise SystemExit(f"stopping: {dest.relative_to(a.out)} was {n / 2**30:.2f} GiB, above --stop-above-gib "
+                             f"{a.stop_above_gib}; check sizes before going on")
     total, _ = charged_so_far(ledger)
     print(f"done; {total / 2**30:.2f} GiB charged in total according to {ledger}")
 
