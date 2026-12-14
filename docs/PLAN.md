@@ -167,3 +167,6 @@ Features computed on the C++ side are checked against a Python implementation on
   - Change: the grid becomes {0.1, 1, 10, 100, 1000, 1e4, 1e5, 1e6, 1e7}. The rule is unchanged:
     highest mean inner IC on the first 3 dev days (all 7 for the hold-out). Dev is rerun for both
     symbols and the README tables are regenerated. Logged before computing the IC at the new values.
+  - Correction, added after the rerun: the figures quoted are changes relative to alpha 0.1, not
+    per-step gains. Per step (BTCUSDT 1 s): +2.8e-6 at 1e2, +2.8e-5 at 1e3, +3.0e-4 at 1e4. Same
+    conclusion.
